@@ -19,6 +19,10 @@ export type AuthCodeResult = {
      * - the one-time auth code
      */
     authCode: string;
+    /**
+     * - an Ecovacs user id (unused)
+     */
+    ecovacsUid?: string | undefined;
 };
 /**
  * Response data of `loginByItToken`.

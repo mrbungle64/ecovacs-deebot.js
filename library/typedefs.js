@@ -22,6 +22,7 @@
  * Response data of the auth-code exchange (`user/getAuthCode`).
  * @typedef {Object} AuthCodeResult
  * @property {string} authCode - the one-time auth code
+ * @property {string} [ecovacsUid] - an Ecovacs user id (unused)
  */
 
 /**

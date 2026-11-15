@@ -98,7 +98,8 @@ class EcovacsAPI extends EventEmitter {
    */
   async loginWithAccountToken(uid, accessToken) {
     this.uid = uid;
-    // Kept apart from `uid`, which completeLogin() replaces by the portal userId
+    // Kept apart from `uid`, which completeLogin() replaces by the portal
+    // userId – a different value (verified against the cloud, 2026-11-15)
     this.accountUid = uid;
     this.loginAccessToken = accessToken;
     /**
@@ -280,8 +281,8 @@ class EcovacsAPI extends EventEmitter {
     const previousUid = this.uid;
     this.uid = this.accountUid;
     try {
-      // TODO: whether user/getAuthCode ever rotates the account access token is
-      // not verified yet; field-wise only `authCode` is known to be returned.
+      // user/getAuthCode returns no new access token (only authCode + ecovacsUid,
+      // verified 2026-11-15), so the session is reused unchanged.
       return await this.completeLogin(this.loginAccessToken);
     } catch (e) {
       this.uid = previousUid;
