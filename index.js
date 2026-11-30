@@ -57,15 +57,18 @@ class EcovacsAPI extends EventEmitter {
   }
 
   /**
-   * @param {string} accountId - The account ID (Email or Ecovacs ID)
-   * @param {string} passwordHash - The password hash
+   * @param {string} accountId - Account e-mail
+   * @param {string} password - Plaintext password; encrypted before sending
    * @returns {Promise<string>}
    */
-  async connect(accountId, passwordHash) {
-    tools.envLogHeader(`connect(accountId,passwordHash)`);
+  async connect(accountId, password) {
+    tools.envLogHeader('connect(accountId,password)');
 
     if (!accountId) {
       throw new Error('No account ID provided');
+    }
+    if (typeof password !== 'string' || !password.length) {
+      throw new Error('No password provided');
     }
     if (!this.country) {
       throw new Error('No country code provided');
@@ -74,14 +77,42 @@ class EcovacsAPI extends EventEmitter {
       throw new Error('Wrong or unknown country code provided');
     }
 
-    // Remember the account so a subsequent device-verification flow
-    // (requestDeviceVerificationCode/verifyDevice) can encrypt the same e-mail.
     this.account = accountId;
+    this.riskTicket = null;
+    this.verifyId = null;
 
-    const result = await this.callUserAuthApi(this.getLoginPath(), {
-      'account': accountId,
-      'password': passwordHash
-    });
+    // Fetch the key once and encrypt both values with that key.
+    const publicKey = await this.getVerificationPublicKey();
+
+    const result = await this.callVerificationApi(
+      this.getLoginPath(),
+      {
+        encryptAccount: EcovacsAPI.encryptWithPublicKey(
+          accountId, publicKey
+        ),
+        encryptPwd: EcovacsAPI.encryptWithPublicKey(
+          password, publicKey
+        )
+      }
+    );
+
+    // HIGH_RISK arrives inside a successful code:"0000" response.
+    if (result?.loginResult === 'HIGH_RISK') {
+      if (!result.riskTicket) {
+        throw new Error('Login verification response is missing riskTicket');
+      }
+
+      this.riskTicket = result.riskTicket;
+
+      throw new DeviceVerificationRequired(
+        'Email verification required for this device'
+      );
+    }
+
+    if (!result?.uid || !result?.accessToken) {
+      throw new Error('Unexpected login response: missing uid or accessToken');
+    }
+
     return this.loginWithAccountToken(result.uid, result.accessToken);
   }
 
@@ -202,18 +233,30 @@ class EcovacsAPI extends EventEmitter {
    * @returns {Promise<void>}
    */
   async requestDeviceVerificationCode() {
-    if (!this.account) {
-      throw new Error('No account set – call connect() first');
+    if (!this.account || !this.riskTicket) {
+      throw new Error('Call connect() first to obtain a login risk ticket');
     }
-    const encryptEmail = await this.encryptAccount(this.account);
-    await this.callVerificationApi(constants.VERIFY_SENDEMAIL_PATH, {
-      'encryptEmail': encryptEmail,
-      'verifyType': 'EMAIL_VERIFY_DEVICE',
-      'supportChar': 'N',
-      'isForce': 'N'
-    });
-  }
 
+    this.verifyId = null;
+
+    const result = await this.callVerificationApi(
+      // constants.VERIFY_SENDEMAIL_PATH,
+      constants.USER_SEND_EMAIL_VERIFY_CODE_PATH,
+      {
+        encryptEmail: await this.encryptAccount(this.account),
+        verifyType: 'EMAIL_LOGIN_RISK_CHECK',
+        supportChar: 'N',
+        isForce: 'N'
+      }
+    );
+
+    if (!result?.verifyId) {
+      throw new Error('Verification response is missing verifyId');
+    }
+
+    this.verifyId = result.verifyId;
+  }
+  
   /**
    * Confirm a device-verification code (step two) and finish the login. On
    * success the credentials are stored and the same `credentialsUpdated` event /
@@ -225,21 +268,34 @@ class EcovacsAPI extends EventEmitter {
    * @fires EcovacsAPI#credentialsUpdated
    */
   async verifyDevice(code) {
-    if (!this.account) {
-      throw new Error('No account set – call connect() first');
+    if (!this.account || !this.riskTicket || !this.verifyId) {
+      throw new Error('Request an email verification code first');
     }
-    const encryptAccount = await this.encryptAccount(this.account);
-    const result = await this.callVerificationApi(constants.VERIFY_DEVICE_PATH, {
-      'encryptAccount': encryptAccount,
-      'backUpEmail': '',
-      'verifyCode': String(code).trim(),
-      'model': 'Pixel 7',
-      'system': 'Android 14'
-    });
-    if (!result || !result.uid || !result.accessToken) {
-      throw new Error('Unexpected verifyDevice response (missing uid or accessToken)');
+
+    const verifyCode = String(code ?? '').trim();
+    if (!verifyCode) {
+      throw new Error('No verification code provided');
     }
-    return this.loginWithAccountToken(result['uid'], result['accessToken']);
+    const result = await this.callVerificationApi(
+      constants.USER_LOGIN_RISK_VERIFY_PATH,
+      {
+        riskTicket: this.riskTicket,
+        encryptEmail: await this.encryptAccount(this.account),
+        verifyId: this.verifyId,
+        verifyCode
+      }
+    );
+
+    if (!result?.uid || !result?.accessToken) {
+      throw new Error(
+        'Unexpected verification response: missing uid or accessToken'
+      );
+    }
+
+    this.riskTicket = null;
+    this.verifyId = null;
+
+    return this.loginWithAccountToken(result.uid, result.accessToken);
   }
 
   /**
@@ -756,15 +812,37 @@ class EcovacsAPI extends EventEmitter {
    * @param {string} loginPath - the path for the login
    * @returns {string} the portal path
    */
+  // getPortalPath(loginPath) {
+  //   let portalPath = constants.AUTH_GL_API;
+  //   if (loginPath === constants.USER_GETAUTHCODE_PATH) {
+  //     portalPath = constants.AUTH_GL_OPENAPI;
+  //   }
+  //   portalPath = tools.formatString(portalPath, { domain: this.authDomain });
+  //   if (this.country === 'CN') {
+  //     portalPath = portalPath.replace('.com', '.cn');
+  //   }
+  //   return portalPath;
+  // }
   getPortalPath(loginPath) {
     let portalPath = constants.AUTH_GL_API;
+
     if (loginPath === constants.USER_GETAUTHCODE_PATH) {
       portalPath = constants.AUTH_GL_OPENAPI;
+    } else if (
+      loginPath === constants.USER_LOGIN_PATH ||
+      loginPath === constants.USER_LOGIN_RISK_VERIFY_PATH
+    ) {
+      portalPath = constants.AUTH_GL_LOGIN;
     }
-    portalPath = tools.formatString(portalPath, { domain: this.authDomain });
+
+    portalPath = tools.formatString(portalPath, {
+      domain: this.authDomain
+    });
+
     if (this.country === 'CN') {
       portalPath = portalPath.replace('.com', '.cn');
     }
+
     return portalPath;
   }
 
