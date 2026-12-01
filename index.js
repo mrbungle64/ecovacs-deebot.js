@@ -221,7 +221,7 @@ class EcovacsAPI extends EventEmitter {
    *
    * ```js
    * try {
-   *   await api.connect(account, passwordHash);
+   *   await api.connect(account, password);
    * } catch (e) {
    *   if (e instanceof EcovacsAPI.DeviceVerificationRequired) {
    *     await api.requestDeviceVerificationCode();
@@ -329,7 +329,7 @@ class EcovacsAPI extends EventEmitter {
    *   await api.restoreAccountSession(savedSession);
    * } catch (e) {
    *   if (!(e instanceof EcovacsAPI.AccountSessionRejected)) throw e;
-   *   await api.connect(account, passwordHash); // may require device verification
+   *   await api.connect(account, password); // may require device verification
    * }
    * ```
    * @param {import('./library/typedefs').AccountSession} session - the stored session
@@ -406,25 +406,28 @@ class EcovacsAPI extends EventEmitter {
    * account session (no password login) and emits a
    * {@link EcovacsAPI#event:credentialsUpdated} event with the new credentials.
    * Only if the cloud rejects the session does it fall back to a password login
-   * – which may require device verification – and only if `passwordHash` was
+   * – which may require device verification – and only if `password` was
    * given. Wire it to your bot(s) so the refreshed token is applied:
    *
    * ```js
    * api.on('credentialsUpdated', (c) => vacbot.updateUserAccessToken(c.token));
-   * api.enableAutoTokenRefresh(accountId, passwordHash);
+   * api.enableAutoTokenRefresh(accountId, password);
    * ```
    *
    * @param {string} [accountId] - the account ID (same as used for `connect()`)
-   * @param {string} [passwordHash] - the password hash (same as used for `connect()`);
+   * @param {string} [password] - the password hash (same as used for `connect()`);
    *   omit both to refresh from the account session only
    * @returns {EcovacsAPI} this (for chaining)
    * @throws {Error} if neither an account session nor a password is available
    */
-  enableAutoTokenRefresh(accountId, passwordHash) {
-    if (!this.loginAccessToken && !passwordHash) {
-      throw new Error('No account session or password available for token refresh – log in first');
+  enableAutoTokenRefresh(accountId, password) {
+    if (!this.loginAccessToken && !password) {
+      throw new Error(
+        'No account session or password available for token refresh – log in first'
+      );
     }
-    this._autoRefresh = { accountId, passwordHash };
+
+    this._autoRefresh = { accountId, password };
     this._scheduleTokenRefresh();
     return this;
   }
@@ -482,6 +485,9 @@ class EcovacsAPI extends EventEmitter {
        * @type {Error}
        */
       this.emit('credentialsRefreshError', e);
+      if (!this._autoRefresh) {
+        return;
+      }
       if ((e instanceof DeviceVerificationRequired) || (e instanceof AccountSessionRejected)) {
         this.disableAutoTokenRefresh();
         return;
@@ -498,26 +504,34 @@ class EcovacsAPI extends EventEmitter {
 
   /**
    * Renew the credentials from the account session; fall back to a password
-   * login only if the session was rejected and a password hash is available.
+   * login only if the session was rejected and a plaintext password is available.
    * @returns {Promise<string>} `'ready'` on success
    * @private
    */
   async _refreshCredentials() {
-    const { accountId, passwordHash } = this._autoRefresh;
+    const { accountId, password } = this._autoRefresh;
+
     if (this.loginAccessToken) {
       try {
         return await this.loginWithAccountSession();
       } catch (e) {
-        if (!(e instanceof AccountSessionRejected) || !passwordHash) {
+        if (!(e instanceof AccountSessionRejected) || !password) {
           throw e;
         }
-        tools.envLogNotice('account session rejected – falling back to password login');
+
+        tools.envLogNotice(
+          'account session rejected – falling back to password login'
+        );
       }
     }
-    if (!passwordHash) {
-      throw new AccountSessionRejected('No account session available for token refresh');
+
+    if (!password) {
+      throw new AccountSessionRejected(
+        'No account session available for token refresh'
+      );
     }
-    return this.connect(accountId, passwordHash);
+
+    return this.connect(accountId, password);
   }
 
   /**
@@ -733,7 +747,7 @@ class EcovacsAPI extends EventEmitter {
    */
   async callUserAuthApi(loginPath, params) {
     if (loginPath === 'user/login') {
-      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:passwordHash})`);
+      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:password})`);
     } else {
       // The account access token is a long-lived, persistable secret: mask it
       const loggedParams = params.accessToken ? { ...params, accessToken: '***' } : params;
