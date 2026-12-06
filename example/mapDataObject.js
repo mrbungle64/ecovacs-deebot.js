@@ -13,7 +13,6 @@ const countryCode = settingsFile.COUNTRY_CODE;
 const deviceNumber = settingsFile.DEVICE_NUMBER;
 const domain = settingsFile.AUTH_DOMAIN ? settingsFile.AUTH_DOMAIN : '';
 
-const passwordHash = EcoVacsAPI.md5(password);
 const deviceId = EcoVacsAPI.getDeviceId(nodeMachineId.machineIdSync(), deviceNumber);
 
 const api = new EcoVacsAPI(deviceId, countryCode, '', domain);
@@ -21,7 +20,7 @@ const api = new EcoVacsAPI(deviceId, countryCode, '', domain);
 let mapData = null;
 let mapSpotAreaName = [];
 
-api.connect(accountId, passwordHash).then(() => {
+api.connect(accountId, password).then(() => {
     api.devices().then((devices) => {
         let vacuum = devices[deviceNumber];
         api.logInfo(vacuum);

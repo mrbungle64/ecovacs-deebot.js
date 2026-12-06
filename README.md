@@ -53,6 +53,8 @@ Support for new models is no longer added upon request. Due to high time constra
 
 ### 0.9.6 (In Progress / Final Legacy Support)
 * **Breaking Change:** Bumped minimum required version of Node.js to 20.x
+* **Breaking Change:** `connect()` now expects the plain text password instead of the MD5 hash (new Ecovacs login `user/login2` with RSA-encrypted credentials, fixes error `1013`)
+* Added e-mail device verification (`requestDeviceVerificationCode()`, `verifyDevice()`) and account sessions (`getAccountSession()`, `restoreAccountSession()`) to log in without the password after the first verification
 * Added auto V2 API handling
 * Added initial support for T20, T30, X2, and X8 series
 * Bumped dependencies

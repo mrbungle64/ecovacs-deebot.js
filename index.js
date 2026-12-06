@@ -7,6 +7,7 @@ const fs = require('fs');
 const constants = require('./library/constants');
 const uniqid = require('uniqid');
 const tools = require('./library/tools');
+const { AuthError, DeviceVerificationRequired, InvalidVerificationCode, AccountSessionRejected } = require('./library/errors');
 
 /** @type {Object} */
 const countries = require('./countries.json').countries;
@@ -40,16 +41,31 @@ class EcovacsAPI {
   }
 
   /**
+   * Log in with account and password.
+   *
+   * Since late 2026 Ecovacs only accepts the `user/login2` flow: account and
+   * password are sent RSA-encrypted (key from `common/getConfig`). For an
+   * unknown client device id the cloud answers with `HIGH_RISK`; in that case a
+   * {@link DeviceVerificationRequired} error is thrown. Request an e-mailed code
+   * with {@link requestDeviceVerificationCode} and confirm it with
+   * {@link verifyDevice}. Afterwards, persist {@link getAccountSession} and use
+   * {@link restoreAccountSession} on later starts, so neither the password
+   * login nor another verification is needed.
+   *
    * @param {string} accountId - The account ID (Email or Ecovacs ID)
-   * @param {string} passwordHash - The password hash
+   * @param {string} password - The plain text password (no longer the MD5 hash)
    * @returns {Promise<string>}
+   * @throws {DeviceVerificationRequired}
    */
-  async connect(accountId, passwordHash) {
-    tools.envLogHeader(`connect(accountId,passwordHash)`);
+  async connect(accountId, password) {
+    tools.envLogHeader(`connect(accountId,password)`);
 
     let error;
     if (!accountId) {
       error = new Error('No account ID provided');
+    }
+    if ((typeof password !== 'string') || !password.length) {
+      error = new Error('No password provided');
     }
     if (!this.country) {
       error = new Error('No country code provided');
@@ -61,14 +77,151 @@ class EcovacsAPI {
       throw error;
     }
 
-    let result = await this.callUserAuthApi(this.getLoginPath(), {
-      'account': accountId,
-      'password': passwordHash
-    });
-    this.uid = result.uid;
-    const loginAccessToken = result.accessToken;
+    this.account = accountId;
+    this.riskTicket = null;
+    this.verifyId = null;
 
-    result = await this.callUserAuthApi(constants.USER_GETAUTHCODE_PATH, {
+    const publicKey = await this.getVerificationPublicKey();
+    const result = await this.callVerificationApi(this.getLoginPath(), {
+      'encryptAccount': EcovacsAPI.encryptWithPublicKey(accountId, publicKey),
+      'encryptPwd': EcovacsAPI.encryptWithPublicKey(password, publicKey)
+    });
+
+    // HIGH_RISK arrives inside a successful (code '0000') response
+    if (result && (result.loginResult === 'HIGH_RISK')) {
+      if (!result.riskTicket) {
+        throw new Error('Login verification response is missing riskTicket');
+      }
+      this.riskTicket = result.riskTicket;
+      throw new DeviceVerificationRequired('Email verification required for this device');
+    }
+    if (!result || !result.uid || !result.accessToken) {
+      throw new Error('Unexpected login response: missing uid or accessToken');
+    }
+    return this.loginWithAccountToken(result.uid, result.accessToken);
+  }
+
+  /**
+   * Request an e-mailed device verification code (step 1 of 2),
+   * after {@link connect} threw a {@link DeviceVerificationRequired} error
+   * @returns {Promise<void>}
+   */
+  async requestDeviceVerificationCode() {
+    if (!this.account || !this.riskTicket) {
+      throw new Error('Call connect() first to obtain a login risk ticket');
+    }
+    this.verifyId = null;
+    const result = await this.callVerificationApi(constants.USER_SEND_EMAIL_VERIFY_CODE_PATH, {
+      'encryptEmail': await this.encryptAccount(this.account),
+      'verifyType': 'EMAIL_LOGIN_RISK_CHECK',
+      'supportChar': 'N',
+      'isForce': 'N'
+    });
+    if (!result || !result.verifyId) {
+      throw new Error('Verification response is missing verifyId');
+    }
+    this.verifyId = result.verifyId;
+  }
+
+  /**
+   * Confirm the e-mailed verification code (step 2 of 2) and finish the login
+   * @param {string} code - the verification code from the e-mail
+   * @returns {Promise<string>}
+   * @throws {InvalidVerificationCode}
+   */
+  async verifyDevice(code) {
+    if (!this.account || !this.riskTicket || !this.verifyId) {
+      throw new Error('Request an email verification code first');
+    }
+    const verifyCode = String(code === undefined || code === null ? '' : code).trim();
+    if (!verifyCode) {
+      throw new Error('No verification code provided');
+    }
+    const result = await this.callVerificationApi(constants.USER_LOGIN_RISK_VERIFY_PATH, {
+      'riskTicket': this.riskTicket,
+      'encryptEmail': await this.encryptAccount(this.account),
+      'verifyId': this.verifyId,
+      'verifyCode': verifyCode
+    });
+    if (!result || !result.uid || !result.accessToken) {
+      throw new Error('Unexpected verification response: missing uid or accessToken');
+    }
+    this.riskTicket = null;
+    this.verifyId = null;
+    return this.loginWithAccountToken(result.uid, result.accessToken);
+  }
+
+  /**
+   * Get the account session (account uid + access token, bound to this client
+   * device id) for persisting, or `null` before the first login.
+   * The access token is as sensitive as the password: never log it.
+   * @returns {Object|null}
+   */
+  getAccountSession() {
+    if (!this.accountUid || !this.loginAccessToken) {
+      return null;
+    }
+    return {
+      'version': constants.ACCOUNT_SESSION_VERSION,
+      'uid': this.accountUid,
+      'accessToken': this.loginAccessToken,
+      'deviceId': this.deviceId,
+      'country': this.country,
+      'authDomain': this.authDomain
+    };
+  }
+
+  /**
+   * Log in with a session from {@link getAccountSession} (no password needed)
+   * @param {Object} session - the stored account session
+   * @returns {Promise<string>}
+   * @throws {AccountSessionRejected} if the session does not match or is no longer accepted
+   */
+  async restoreAccountSession(session) {
+    const matches = Boolean(session)
+      && (session.version === constants.ACCOUNT_SESSION_VERSION)
+      && Boolean(session.uid) && Boolean(session.accessToken)
+      && (session.deviceId === this.deviceId)
+      && (session.country === this.country)
+      && (session.authDomain === this.authDomain);
+    if (!matches) {
+      throw new AccountSessionRejected('Account session is invalid or belongs to a different client device id / region');
+    }
+    this.accountUid = session.uid;
+    this.loginAccessToken = session.accessToken;
+    this.uid = session.uid;
+    try {
+      return await this.completeLogin(this.loginAccessToken);
+    } catch (e) {
+      if (!(e instanceof AuthError)) {
+        throw e;
+      }
+      this.loginAccessToken = null;
+      throw new AccountSessionRejected(`Account session rejected: ${e.message}`, e.code);
+    }
+  }
+
+  /**
+   * @param {string} uid - the account uid
+   * @param {string} accessToken - the account access token
+   * @returns {Promise<string>}
+   * @private
+   */
+  async loginWithAccountToken(uid, accessToken) {
+    this.uid = uid;
+    this.accountUid = uid;
+    this.loginAccessToken = accessToken;
+    return this.completeLogin(accessToken);
+  }
+
+  /**
+   * Exchange the account access token for an auth code and log in by it token
+   * @param {string} loginAccessToken - the account access token
+   * @returns {Promise<string>}
+   * @private
+   */
+  async completeLogin(loginAccessToken) {
+    let result = await this.callUserAuthApi(constants.USER_GETAUTHCODE_PATH, {
       'uid': this.uid,
       'accessToken': loginAccessToken
     });
@@ -187,11 +340,9 @@ class EcovacsAPI {
    * @returns {Promise<Object>} an object including access token and user ID
    */
   async callUserAuthApi(loginPath, params) {
-    if (loginPath === 'user/login') {
-      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:passwordHash})`);
-    } else {
-      tools.envLogHeader(`callUserAuthApi('${loginPath}',${JSON.stringify(params)})`);
-    }
+    // The account access token is a long-lived secret: mask it
+    const loggedParams = params.accessToken ? Object.assign({}, params, { 'accessToken': '***' }) : params;
+    tools.envLogHeader(`callUserAuthApi('${loginPath}',${JSON.stringify(loggedParams)})`);
     let portalPath = this.getPortalPath(loginPath);
     let portalUrl;
     let searchParams;
@@ -212,26 +363,119 @@ class EcovacsAPI {
     };
 
     tools.envLogInfo(`portalUrl.href: '${portalUrl.href}'`);
-    tools.envLogInfo(`searchParams: '${searchParams.toString()}'`);
     try {
       const res = await axios.get(portalUrl.href, axiosConfig);
-      const result = res.data;
-      tools.envLogPayload(result);
-      if (result.code === '0000') {
-        return result.data;
-      } else {
-        let error;
-        if (result.code === '1005') {
-          error = new Error('Incorrect account id or password');
-        } else {
-          error = new Error(`Failure code ${result.code}: ${result.msg}`);
-        }
-        throw error;
-      }
+      return this.handleAuthResponse(res.data);
     } catch (err) {
       tools.envLogError(`error: '${err}'`);
       throw err;
     }
+  }
+
+  /**
+   * Get the meta-object for the login and device verification endpoints
+   * @returns {Object}
+   */
+  getVerificationMetaObject() {
+    return Object.assign({}, this.getMetaObject(), {
+      'country': this.country.toLowerCase(),
+      'appVersion': constants.VERIFY_APP_VERSION
+    });
+  }
+
+  /**
+   * Call one of the signed login / device verification endpoints
+   * @param {string} endpoint - e.g. `user/login2` or `common/getConfig`
+   * @param {Object} params - the endpoint-specific parameters (before signing)
+   * @returns {Promise<Object|Array>} the response `data`
+   * @private
+   */
+  async callVerificationApi(endpoint, params) {
+    tools.envLogHeader(`callVerificationApi('${endpoint}')`);
+    const meta = this.getVerificationMetaObject();
+    const now = Date.now() / 1000;
+    const requestParams = Object.assign({}, params, {
+      'requestId': EcovacsAPI.md5(String(now)),
+      'authTimespan': Math.floor(now * 1000),
+      'authTimeZone': 'GMT-8'
+    });
+    const authSignParams = Object.assign({}, meta, requestParams);
+    let authAppkey = constants.AUTH_USERLOGIN_AUTH_APPKEY;
+    let authSecret = constants.AUTH_USERLOGIN_SECRET;
+    if (this.authDomain === constants.AUTH_DOMAIN_YD) {
+      authAppkey = constants.AUTH_USERLOGIN_AUTH_APPKEY_YD;
+      authSecret = constants.AUTH_USERLOGIN_SECRET_YD;
+    }
+    const query = this.buildQueryList(requestParams, authSignParams, authAppkey, authSecret);
+    const portalUrl = new url.URL(tools.formatString(this.getPortalPath(endpoint) + '/' + endpoint, meta));
+    tools.envLogInfo(`portalUrl.href: '${portalUrl.href}'`);
+    const res = await axios.get(portalUrl.href, { params: new url.URLSearchParams(query) });
+    return this.handleAuthResponse(res.data);
+  }
+
+  /**
+   * Fetch (and cache) the RSA public key for encrypting account and password
+   * @returns {Promise<string>} the base64-encoded SPKI DER public key
+   * @private
+   */
+  async getVerificationPublicKey() {
+    if (this.verificationPublicKey) {
+      return this.verificationPublicKey;
+    }
+    const config = await this.callVerificationApi(constants.VERIFY_GETCONFIG_PATH, {
+      'keys': constants.VERIFY_PUBLIC_KEY_CONFIG_KEY
+    });
+    if (!Array.isArray(config)) {
+      throw new Error('Unexpected getConfig response (expected a list)');
+    }
+    const entry = config.find((e) => e && (e.key === constants.VERIFY_PUBLIC_KEY_CONFIG_KEY));
+    if (!entry) {
+      throw new Error(`getConfig response is missing the ${constants.VERIFY_PUBLIC_KEY_CONFIG_KEY} entry`);
+    }
+    let publicKey;
+    try {
+      publicKey = JSON.parse(entry.value).publicKey;
+    } catch (e) {
+      throw new Error(`Failed to parse ${constants.VERIFY_PUBLIC_KEY_CONFIG_KEY} value`);
+    }
+    if (!publicKey) {
+      throw new Error(`${constants.VERIFY_PUBLIC_KEY_CONFIG_KEY} is missing the publicKey property`);
+    }
+    this.verificationPublicKey = publicKey;
+    return publicKey;
+  }
+
+  /**
+   * @param {string} account - the account (e-mail)
+   * @returns {Promise<string>} the RSA-encrypted account (base64)
+   * @private
+   */
+  async encryptAccount(account) {
+    return EcovacsAPI.encryptWithPublicKey(account, await this.getVerificationPublicKey());
+  }
+
+  /**
+   * Handle the response envelope of the auth API. Only the response code is
+   * logged, as a successful response may carry tokens.
+   * @param {Object} result - the response envelope (`{ code, data, msg }`)
+   * @returns {Object|Array} the response `data`
+   * @private
+   */
+  handleAuthResponse(result) {
+    tools.envLogInfo(`auth response code: ${result.code}`);
+    if (result.code === '0000') {
+      return result.data;
+    }
+    if ((result.code === '1005') || (result.code === '1010')) {
+      throw new AuthError('Incorrect account id or password', result.code);
+    }
+    if (result.code === '1012') {
+      throw new InvalidVerificationCode(result.msg);
+    }
+    if (result.code === '1013') {
+      throw new DeviceVerificationRequired(result.msg);
+    }
+    throw new AuthError(`Failure code ${result.code}: ${result.msg}`, result.code);
   }
 
   /**
@@ -243,6 +487,8 @@ class EcovacsAPI {
     let portalPath = constants.AUTH_GL_API;
     if (loginPath === constants.USER_GETAUTHCODE_PATH) {
       portalPath = constants.AUTH_GL_OPENAPI;
+    } else if ((loginPath.startsWith(constants.USER_LOGIN_PATH)) || (loginPath === constants.USER_LOGIN_RISK_VERIFY_PATH)) {
+      portalPath = constants.AUTH_GL_LOGIN;
     }
     portalPath = tools.formatString(portalPath, { domain: this.authDomain });
     if (this.country === 'CN') {
@@ -585,6 +831,24 @@ class EcovacsAPI {
     }, Buffer.from(text)).toString('base64');
   }
 
+  /**
+   * Encrypt a text with the given RSA public key (PKCS#1 v1.5 padding)
+   * @param {string} text - the text to encrypt
+   * @param {string} base64Der - the base64-encoded SPKI DER public key
+   * @returns {string} the encrypted text (base64)
+   */
+  static encryptWithPublicKey(text, base64Der) {
+    const publicKey = crypto.createPublicKey({
+      key: Buffer.from(base64Der, 'base64'),
+      format: 'der',
+      type: 'spki'
+    });
+    return crypto.publicEncrypt({
+      key: publicKey,
+      padding: crypto.constants.RSA_PKCS1_PADDING
+    }, Buffer.from(text, 'utf8')).toString('base64');
+  }
+
   logInfo(message) {
     tools.logInfo(message);
   }
@@ -604,6 +868,10 @@ class EcovacsAPI {
 
 EcovacsAPI.PUBLIC_KEY = fs.readFileSync(__dirname + "/key.pem", "utf8");
 EcovacsAPI.REALM = constants.REALM;
+EcovacsAPI.AuthError = AuthError;
+EcovacsAPI.DeviceVerificationRequired = DeviceVerificationRequired;
+EcovacsAPI.InvalidVerificationCode = InvalidVerificationCode;
+EcovacsAPI.AccountSessionRejected = AccountSessionRejected;
 
 module.exports.EcoVacsAPI = EcovacsAPI;
 module.exports.countries = countries;

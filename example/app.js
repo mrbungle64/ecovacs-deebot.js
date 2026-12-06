@@ -13,8 +13,6 @@ const countryCode = settingsFile.COUNTRY_CODE;
 const deviceNumber = settingsFile.DEVICE_NUMBER;
 const domain = settingsFile.AUTH_DOMAIN ? settingsFile.AUTH_DOMAIN : '';
 
-// The passwordHash is a md5 hash of your Ecovacs password.
-const passwordHash = EcoVacsAPI.md5(password);
 // You need to provide a device ID uniquely identifying the machine you're using to connect
 const deviceId = EcoVacsAPI.getDeviceId(nodeMachineId.machineIdSync(), deviceNumber);
 
@@ -23,7 +21,7 @@ const api = new EcoVacsAPI(deviceId, countryCode, '', domain);
 // This logs you in through the HTTP API and retrieves the required
 // access tokens from the server side. This allows you to requests
 // the devices linked to your account to prepare connectivity to your vacuum.
-api.connect(accountId, passwordHash).then(() => {
+api.connect(accountId, password).then(() => {
 
   api.devices().then((devices) => {
     api.logInfo(`Devices: ${JSON.stringify(devices)}`);

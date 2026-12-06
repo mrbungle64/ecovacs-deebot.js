@@ -1,6 +1,7 @@
 // noinspection SpellCheckingInspection
 
 exports.AUTH_GL_API = 'https://gl-{country}-api.{domain}/v1/private/{country}/{lang}/{deviceId}/{appCode}/{appVersion}/{channel}/{deviceType}';
+exports.AUTH_GL_LOGIN = 'https://gl-{country}-api.{domain}/v2/private/{country}/{lang}/{deviceId}/{appCode}/{appVersion}/{channel}/{deviceType}';
 exports.AUTH_GL_OPENAPI = 'https://gl-{country}-openapi.{domain}/v1/global/auth/getAuthCode';
 
 exports.REALM = 'ecouser.net';
@@ -12,8 +13,16 @@ exports.APP_ECOUSER_API = 'https://portal-{continent}.ecouser.net/app';
 exports.APP_ECOUSER_API_CN = 'https://portal.ecouser.net/app';
 
 exports.USER_API_PATH = 'users/user.do';
-exports.USER_LOGIN_PATH = 'user/login';
+exports.USER_LOGIN_PATH = 'user/login2';
 exports.USER_GETAUTHCODE_PATH = 'user/getAuthCode';
+exports.USER_LOGIN_RISK_VERIFY_PATH = 'user/loginByRiskVerify';
+exports.USER_SEND_EMAIL_VERIFY_CODE_PATH = 'user/sendEmailVerifyCode';
+
+// The login and device-verification endpoints use the signing scheme of the
+// private API with a more recent app version
+exports.VERIFY_APP_VERSION = '3.14.0';
+exports.VERIFY_GETCONFIG_PATH = 'common/getConfig';
+exports.VERIFY_PUBLIC_KEY_CONFIG_KEY = 'PUBLIC.KEY.CONFIG';
 
 exports.IOT_DEVMANAGER_PATH = 'iot/devmanager.do';
 
@@ -42,3 +51,6 @@ exports.APP_SK_GLOBAL = "2ea31cf06e6711eaa0aff7b9558a534e";
 exports.APP_SK_YEEDI = "8b611ff06e6211eab47193426edbdb27";
 
 exports.CRC_EMPTY_PIECE = "1295764014";
+
+// Format version of the object returned by EcovacsAPI.getAccountSession()
+exports.ACCOUNT_SESSION_VERSION = 1;
