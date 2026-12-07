@@ -57,15 +57,18 @@ class EcovacsAPI extends EventEmitter {
   }
 
   /**
-   * @param {string} accountId - The account ID (Email or Ecovacs ID)
-   * @param {string} passwordHash - The password hash
+   * @param {string} accountId - Account e-mail
+   * @param {string} password - Plaintext password; encrypted before sending
    * @returns {Promise<string>}
    */
-  async connect(accountId, passwordHash) {
-    tools.envLogHeader(`connect(accountId,passwordHash)`);
+  async connect(accountId, password) {
+    tools.envLogHeader('connect(accountId,password)');
 
     if (!accountId) {
       throw new Error('No account ID provided');
+    }
+    if (typeof password !== 'string' || !password.length) {
+      throw new Error('No password provided');
     }
     if (!this.country) {
       throw new Error('No country code provided');
@@ -74,14 +77,42 @@ class EcovacsAPI extends EventEmitter {
       throw new Error('Wrong or unknown country code provided');
     }
 
-    // Remember the account so a subsequent device-verification flow
-    // (requestDeviceVerificationCode/verifyDevice) can encrypt the same e-mail.
     this.account = accountId;
+    this.riskTicket = null;
+    this.verifyId = null;
 
-    const result = await this.callUserAuthApi(this.getLoginPath(), {
-      'account': accountId,
-      'password': passwordHash
-    });
+    // Fetch the key once and encrypt both values with that key.
+    const publicKey = await this.getVerificationPublicKey();
+
+    const result = await this.callVerificationApi(
+      this.getLoginPath(),
+      {
+        encryptAccount: EcovacsAPI.encryptWithPublicKey(
+          accountId, publicKey
+        ),
+        encryptPwd: EcovacsAPI.encryptWithPublicKey(
+          password, publicKey
+        )
+      }
+    );
+
+    // HIGH_RISK arrives inside a successful code:"0000" response.
+    if (result?.loginResult === 'HIGH_RISK') {
+      if (!result.riskTicket) {
+        throw new Error('Login verification response is missing riskTicket');
+      }
+
+      this.riskTicket = result.riskTicket;
+
+      throw new DeviceVerificationRequired(
+        'Email verification required for this device'
+      );
+    }
+
+    if (!result?.uid || !result?.accessToken) {
+      throw new Error('Unexpected login response: missing uid or accessToken');
+    }
+
     return this.loginWithAccountToken(result.uid, result.accessToken);
   }
 
@@ -151,6 +182,36 @@ class EcovacsAPI extends EventEmitter {
     return 'ready';
   }
 
+  async setCredentials(credentials) {
+    if (!credentials) {
+      throw new Error('No credentials provided');
+    }
+    let now = Date.now();
+    if (credentials.tokenExpiresAt < now) {
+      throw new Error('Credentials expired');
+    }
+    this.account = credentials.email;
+    this.uid = credentials.uid;
+    this.user_access_token = credentials.user_access_token ;
+    this.tokenExpiresAt = credentials.tokenExpiresAt ;
+
+    if (this.tokenExpiresAt < now) {
+      throw new Error('Credentials expired');
+    }
+
+    // Check if the credentials are still valid.
+    await this.getDevices();
+
+    tools.envLogSuccess('user credentials set');
+    /**
+     * Fired after a successful (re-)login with fresh credentials.
+     * @event EcovacsAPI#credentialsUpdated
+     * @type {import('./library/typedefs').Credentials}
+     */
+    this.emit('credentialsUpdated', this.getCredentials());
+    return 'ready';
+  }
+
   /**
    * Request an e-mailed device-verification code for the account used with
    * {@link connect}. This is step one of the two-step device-verification flow
@@ -160,7 +221,7 @@ class EcovacsAPI extends EventEmitter {
    *
    * ```js
    * try {
-   *   await api.connect(account, passwordHash);
+   *   await api.connect(account, password);
    * } catch (e) {
    *   if (e instanceof EcovacsAPI.DeviceVerificationRequired) {
    *     await api.requestDeviceVerificationCode();
@@ -172,18 +233,30 @@ class EcovacsAPI extends EventEmitter {
    * @returns {Promise<void>}
    */
   async requestDeviceVerificationCode() {
-    if (!this.account) {
-      throw new Error('No account set – call connect() first');
+    if (!this.account || !this.riskTicket) {
+      throw new Error('Call connect() first to obtain a login risk ticket');
     }
-    const encryptEmail = await this.encryptAccount(this.account);
-    await this.callVerificationApi(constants.VERIFY_SENDEMAIL_PATH, {
-      'encryptEmail': encryptEmail,
-      'verifyType': 'EMAIL_VERIFY_DEVICE',
-      'supportChar': 'N',
-      'isForce': 'N'
-    });
-  }
 
+    this.verifyId = null;
+
+    const result = await this.callVerificationApi(
+      // constants.VERIFY_SENDEMAIL_PATH,
+      constants.USER_SEND_EMAIL_VERIFY_CODE_PATH,
+      {
+        encryptEmail: await this.encryptAccount(this.account),
+        verifyType: 'EMAIL_LOGIN_RISK_CHECK',
+        supportChar: 'N',
+        isForce: 'N'
+      }
+    );
+
+    if (!result?.verifyId) {
+      throw new Error('Verification response is missing verifyId');
+    }
+
+    this.verifyId = result.verifyId;
+  }
+  
   /**
    * Confirm a device-verification code (step two) and finish the login. On
    * success the credentials are stored and the same `credentialsUpdated` event /
@@ -195,21 +268,34 @@ class EcovacsAPI extends EventEmitter {
    * @fires EcovacsAPI#credentialsUpdated
    */
   async verifyDevice(code) {
-    if (!this.account) {
-      throw new Error('No account set – call connect() first');
+    if (!this.account || !this.riskTicket || !this.verifyId) {
+      throw new Error('Request an email verification code first');
     }
-    const encryptAccount = await this.encryptAccount(this.account);
-    const result = await this.callVerificationApi(constants.VERIFY_DEVICE_PATH, {
-      'encryptAccount': encryptAccount,
-      'backUpEmail': '',
-      'verifyCode': String(code).trim(),
-      'model': 'Pixel 7',
-      'system': 'Android 14'
-    });
-    if (!result || !result.uid || !result.accessToken) {
-      throw new Error('Unexpected verifyDevice response (missing uid or accessToken)');
+
+    const verifyCode = String(code ?? '').trim();
+    if (!verifyCode) {
+      throw new Error('No verification code provided');
     }
-    return this.loginWithAccountToken(result['uid'], result['accessToken']);
+    const result = await this.callVerificationApi(
+      constants.USER_LOGIN_RISK_VERIFY_PATH,
+      {
+        riskTicket: this.riskTicket,
+        encryptEmail: await this.encryptAccount(this.account),
+        verifyId: this.verifyId,
+        verifyCode
+      }
+    );
+
+    if (!result?.uid || !result?.accessToken) {
+      throw new Error(
+        'Unexpected verification response: missing uid or accessToken'
+      );
+    }
+
+    this.riskTicket = null;
+    this.verifyId = null;
+
+    return this.loginWithAccountToken(result.uid, result.accessToken);
   }
 
   /**
@@ -243,7 +329,7 @@ class EcovacsAPI extends EventEmitter {
    *   await api.restoreAccountSession(savedSession);
    * } catch (e) {
    *   if (!(e instanceof EcovacsAPI.AccountSessionRejected)) throw e;
-   *   await api.connect(account, passwordHash); // may require device verification
+   *   await api.connect(account, password); // may require device verification
    * }
    * ```
    * @param {import('./library/typedefs').AccountSession} session - the stored session
@@ -320,25 +406,28 @@ class EcovacsAPI extends EventEmitter {
    * account session (no password login) and emits a
    * {@link EcovacsAPI#event:credentialsUpdated} event with the new credentials.
    * Only if the cloud rejects the session does it fall back to a password login
-   * – which may require device verification – and only if `passwordHash` was
+   * – which may require device verification – and only if `password` was
    * given. Wire it to your bot(s) so the refreshed token is applied:
    *
    * ```js
    * api.on('credentialsUpdated', (c) => vacbot.updateUserAccessToken(c.token));
-   * api.enableAutoTokenRefresh(accountId, passwordHash);
+   * api.enableAutoTokenRefresh(accountId, password);
    * ```
    *
    * @param {string} [accountId] - the account ID (same as used for `connect()`)
-   * @param {string} [passwordHash] - the password hash (same as used for `connect()`);
+   * @param {string} [password] - the password hash (same as used for `connect()`);
    *   omit both to refresh from the account session only
    * @returns {EcovacsAPI} this (for chaining)
    * @throws {Error} if neither an account session nor a password is available
    */
-  enableAutoTokenRefresh(accountId, passwordHash) {
-    if (!this.loginAccessToken && !passwordHash) {
-      throw new Error('No account session or password available for token refresh – log in first');
+  enableAutoTokenRefresh(accountId, password) {
+    if (!this.loginAccessToken && !password) {
+      throw new Error(
+        'No account session or password available for token refresh – log in first'
+      );
     }
-    this._autoRefresh = { accountId, passwordHash };
+
+    this._autoRefresh = { accountId, password };
     this._scheduleTokenRefresh();
     return this;
   }
@@ -396,6 +485,9 @@ class EcovacsAPI extends EventEmitter {
        * @type {Error}
        */
       this.emit('credentialsRefreshError', e);
+      if (!this._autoRefresh) {
+        return;
+      }
       if ((e instanceof DeviceVerificationRequired) || (e instanceof AccountSessionRejected)) {
         this.disableAutoTokenRefresh();
         return;
@@ -412,26 +504,34 @@ class EcovacsAPI extends EventEmitter {
 
   /**
    * Renew the credentials from the account session; fall back to a password
-   * login only if the session was rejected and a password hash is available.
+   * login only if the session was rejected and a plaintext password is available.
    * @returns {Promise<string>} `'ready'` on success
    * @private
    */
   async _refreshCredentials() {
-    const { accountId, passwordHash } = this._autoRefresh;
+    const { accountId, password } = this._autoRefresh;
+
     if (this.loginAccessToken) {
       try {
         return await this.loginWithAccountSession();
       } catch (e) {
-        if (!(e instanceof AccountSessionRejected) || !passwordHash) {
+        if (!(e instanceof AccountSessionRejected) || !password) {
           throw e;
         }
-        tools.envLogNotice('account session rejected – falling back to password login');
+
+        tools.envLogNotice(
+          'account session rejected – falling back to password login'
+        );
       }
     }
-    if (!passwordHash) {
-      throw new AccountSessionRejected('No account session available for token refresh');
+
+    if (!password) {
+      throw new AccountSessionRejected(
+        'No account session available for token refresh'
+      );
     }
-    return this.connect(accountId, passwordHash);
+
+    return this.connect(accountId, password);
   }
 
   /**
@@ -647,7 +747,7 @@ class EcovacsAPI extends EventEmitter {
    */
   async callUserAuthApi(loginPath, params) {
     if (loginPath === 'user/login') {
-      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:passwordHash})`);
+      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:password})`);
     } else {
       // The account access token is a long-lived, persistable secret: mask it
       const loggedParams = params.accessToken ? { ...params, accessToken: '***' } : params;
@@ -726,15 +826,37 @@ class EcovacsAPI extends EventEmitter {
    * @param {string} loginPath - the path for the login
    * @returns {string} the portal path
    */
+  // getPortalPath(loginPath) {
+  //   let portalPath = constants.AUTH_GL_API;
+  //   if (loginPath === constants.USER_GETAUTHCODE_PATH) {
+  //     portalPath = constants.AUTH_GL_OPENAPI;
+  //   }
+  //   portalPath = tools.formatString(portalPath, { domain: this.authDomain });
+  //   if (this.country === 'CN') {
+  //     portalPath = portalPath.replace('.com', '.cn');
+  //   }
+  //   return portalPath;
+  // }
   getPortalPath(loginPath) {
     let portalPath = constants.AUTH_GL_API;
+
     if (loginPath === constants.USER_GETAUTHCODE_PATH) {
       portalPath = constants.AUTH_GL_OPENAPI;
+    } else if (
+      loginPath === constants.USER_LOGIN_PATH ||
+      loginPath === constants.USER_LOGIN_RISK_VERIFY_PATH
+    ) {
+      portalPath = constants.AUTH_GL_LOGIN;
     }
-    portalPath = tools.formatString(portalPath, { domain: this.authDomain });
+
+    portalPath = tools.formatString(portalPath, {
+      domain: this.authDomain
+    });
+
     if (this.country === 'CN') {
       portalPath = portalPath.replace('.com', '.cn');
     }
+
     return portalPath;
   }
 

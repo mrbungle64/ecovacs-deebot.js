@@ -6910,5 +6910,25 @@
       "iconUrl": "https://portal-ww.ecouser.net/api/pim/file/get/61cd6ea0258755faa61c832d",
       "status": "valid"
     }
+  },
+  {
+      "classid": "464mpd",
+      "product": {
+          "name": "DEEBOT T90 MAX OMNI",
+          "model": "PASCAL_INT_LOW_W",
+          "UILogicId": "pascalm_ww_h_pascalh5",
+          "smartType": "MQ_AP",
+          "icon": "https://api-app.dc-eu.ww.ecouser.net/api/pim/file/get/6a54641dcebccd0bd604dc2e"
+      }
+  },
+  {
+    "classid": "833gj5",
+    "product": {
+        "name": "DEEBOT T90S PRO OMNI Care Kit",
+        "model": "SHAKESPEARE_S_BLK_PRO_CARE_INT",
+        "UILogicId": "shakespearesh_ww_h_shakespearesh5",
+        "smartType": "MQ_AP",
+        "icon": "https://api-app.dc-eu.ww.ecouser.net/api/pim/file/get/6a6708c8b4f29489ebe72bec"
+    }
   }
 ]
