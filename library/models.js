@@ -1107,8 +1107,13 @@ exports.KnownDeebotModels = {
         "smartType": "MQ_AP",
         "capabilities": ["vacuumBase", "navigationBase", "suctionMaxPlus", "OMNI", "rollerMop"],
         "type": "X2"
+    },
+    "833gj5": {
+        "name": "DEEBOT T90S PRO OMNI Care Kit",
+        "smartType": "MQ_AP",
+        "capabilities": ["vacuumBase", "navigationBase", "suctionMaxPlus", "OMNI", "rollerMop"],
+        "type": "X2"
     }
-
 };
 
 // Known models of the Yeedi brand
