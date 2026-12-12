@@ -57,6 +57,7 @@ describe('EcovacsAPI Extended tests', function () {
     it('should return the correct continent for a known country code', function () {
       assert.strictEqual(new EcovacsAPI('deviceId123', 'cn').getContinent(), 'ww');
       assert.strictEqual(new EcovacsAPI('deviceId123', 'de').getContinent(), 'eu');
+      assert.strictEqual(new EcovacsAPI('deviceId123', 'ru').getContinent(), 'ru');
     });
 
     it('should fall back to "ww" for an invalid country code', function () {
