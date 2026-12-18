@@ -57,9 +57,16 @@ class EcovacsAPI extends EventEmitter {
   }
 
   /**
+   * Log in with the account credentials. The password is passed in plaintext:
+   * it is RSA-encrypted before it is sent (`user/login2`); CN and yeedi accounts
+   * still use the legacy login, which sends its MD5 hash. If the cloud rates the
+   * login as high risk (new client device), it throws
+   * {@link DeviceVerificationRequired}; continue with
+   * {@link requestDeviceVerificationCode} and {@link verifyDevice}.
    * @param {string} accountId - Account e-mail
-   * @param {string} password - Plaintext password; encrypted before sending
+   * @param {string} password - Plaintext password
    * @returns {Promise<string>}
+   * @throws {DeviceVerificationRequired} if the e-mail verification is required (not for CN / yeedi accounts)
    */
   async connect(accountId, password) {
     tools.envLogHeader('connect(accountId,password)');
@@ -81,11 +88,21 @@ class EcovacsAPI extends EventEmitter {
     this.riskTicket = null;
     this.verifyId = null;
 
+    // TODO: login2 is untested for CN and yeedi accounts, they keep the legacy
+    // MD5 login (which has no e-mail verification).
+    if (this.country === 'CN' || this.authDomain === constants.AUTH_DOMAIN_YD) {
+      const legacyResult = await this.callUserAuthApi(this.getLoginPath(), {
+        'account': accountId,
+        'password': EcovacsAPI.md5(password)
+      });
+      return this.loginWithAccountToken(legacyResult.uid, legacyResult.accessToken);
+    }
+
     // Fetch the key once and encrypt both values with that key.
     const publicKey = await this.getVerificationPublicKey();
 
     const result = await this.callVerificationApi(
-      this.getLoginPath(),
+      constants.USER_LOGIN2_PATH,
       {
         encryptAccount: EcovacsAPI.encryptWithPublicKey(
           accountId, publicKey
@@ -186,8 +203,9 @@ class EcovacsAPI extends EventEmitter {
    * Request an e-mailed device-verification code for the account used with
    * {@link connect}. This is step one of the two-step device-verification flow
    * that Ecovacs requires when {@link connect} throws a
-   * {@link DeviceVerificationRequired} (response code `1013`): the cloud sends a
-   * code to the account's e-mail address. Confirm it with {@link verifyDevice}.
+   * {@link DeviceVerificationRequired} (the login was rated `HIGH_RISK`): the
+   * cloud sends a code to the account's e-mail address. Confirm it with
+   * {@link verifyDevice}.
    *
    * ```js
    * try {
@@ -210,8 +228,7 @@ class EcovacsAPI extends EventEmitter {
     this.verifyId = null;
 
     const result = await this.callVerificationApi(
-      // constants.VERIFY_SENDEMAIL_PATH,
-      constants.USER_SEND_EMAIL_VERIFY_CODE_PATH,
+      constants.VERIFY_SENDEMAIL_PATH,
       {
         encryptEmail: await this.encryptAccount(this.account),
         verifyType: 'EMAIL_LOGIN_RISK_CHECK',
@@ -226,7 +243,7 @@ class EcovacsAPI extends EventEmitter {
 
     this.verifyId = result.verifyId;
   }
-  
+
   /**
    * Confirm a device-verification code (step two) and finish the login. On
    * success the credentials are stored and the same `credentialsUpdated` event /
@@ -385,7 +402,7 @@ class EcovacsAPI extends EventEmitter {
    * ```
    *
    * @param {string} [accountId] - the account ID (same as used for `connect()`)
-   * @param {string} [password] - the password hash (same as used for `connect()`);
+   * @param {string} [password] - the plaintext password (same as used for `connect()`);
    *   omit both to refresh from the account session only
    * @returns {EcovacsAPI} this (for chaining)
    * @throws {Error} if neither an account session nor a password is available
@@ -796,37 +813,17 @@ class EcovacsAPI extends EventEmitter {
    * @param {string} loginPath - the path for the login
    * @returns {string} the portal path
    */
-  // getPortalPath(loginPath) {
-  //   let portalPath = constants.AUTH_GL_API;
-  //   if (loginPath === constants.USER_GETAUTHCODE_PATH) {
-  //     portalPath = constants.AUTH_GL_OPENAPI;
-  //   }
-  //   portalPath = tools.formatString(portalPath, { domain: this.authDomain });
-  //   if (this.country === 'CN') {
-  //     portalPath = portalPath.replace('.com', '.cn');
-  //   }
-  //   return portalPath;
-  // }
   getPortalPath(loginPath) {
     let portalPath = constants.AUTH_GL_API;
-
     if (loginPath === constants.USER_GETAUTHCODE_PATH) {
       portalPath = constants.AUTH_GL_OPENAPI;
-    } else if (
-      loginPath === constants.USER_LOGIN_PATH ||
-      loginPath === constants.USER_LOGIN_RISK_VERIFY_PATH
-    ) {
+    } else if (loginPath === constants.USER_LOGIN2_PATH || loginPath === constants.USER_LOGIN_RISK_VERIFY_PATH) {
       portalPath = constants.AUTH_GL_LOGIN;
     }
-
-    portalPath = tools.formatString(portalPath, {
-      domain: this.authDomain
-    });
-
+    portalPath = tools.formatString(portalPath, { domain: this.authDomain });
     if (this.country === 'CN') {
       portalPath = portalPath.replace('.com', '.cn');
     }
-
     return portalPath;
   }
 

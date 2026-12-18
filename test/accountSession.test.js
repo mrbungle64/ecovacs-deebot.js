@@ -11,9 +11,10 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('assert');
 const axios = require('axios').default;
 const { EcovacsAPI, AccountSessionRejected, DeviceVerificationRequired } = require('../index.js');
+const { getConfigResponse } = require('./helpers/auth');
 
 /**
- * Stub the auth HTTP calls. `user/login` and `user/getAuthCode` are GETs, the
+ * Stub the auth HTTP calls. `common/getConfig`, `user/login2` and `user/getAuthCode` are GETs, the
  * portal `loginByItToken` is a POST that answers with a userId different from
  * the account uid. `authCodeResponse` overrides the getAuthCode envelope; every
  * GET URL is recorded in `calls`, the uid sent to getAuthCode in `calls.authCodeUids`.
@@ -23,6 +24,9 @@ function stubAuth({ authCodeResponse } = {}) {
     calls.authCodeUids = [];
     axios.get = async (reqUrl, config) => {
         calls.push(reqUrl);
+        if (reqUrl.includes('common/getConfig')) {
+            return { data: getConfigResponse };
+        }
         if (reqUrl.includes('getAuthCode')) {
             calls.authCodeUids.push(config.params.get('uid'));
             return { data: authCodeResponse || { code: '0000', data: { authCode: 'auth_code' } } };
@@ -74,6 +78,8 @@ describe('EcovacsAPI account session', function () {
         stubAuth();
         const api = new EcovacsAPI('deviceId123', 'de');
         api.account = 'user@example.com';
+        api.riskTicket = 'risk_ticket';
+        api.verifyId = 'verify_id';
         api.encryptAccount = async () => 'encrypted';
         api.callVerificationApi = async () => ({ uid: 'verified_uid', accessToken: 'verified_token' });
         let emitted = null;
@@ -212,9 +218,15 @@ describe('EcovacsAPI session-based token refresh', function () {
         const api = new EcovacsAPI('deviceId123', 'de');
         await api.connect('user@example.com', 'hash');
         api.enableAutoTokenRefresh('user@example.com', 'hash');
-        axios.get = async (reqUrl) => ({
-            data: reqUrl.includes('getAuthCode') ? { code: '1004', msg: 'token expired' } : { code: '1013', msg: 'verify device' }
-        });
+        axios.get = async (reqUrl) => {
+            if (reqUrl.includes('common/getConfig')) {
+                return { data: getConfigResponse };
+            }
+            if (reqUrl.includes('getAuthCode')) {
+                return { data: { code: '1004', msg: 'token expired' } };
+            }
+            return { data: { code: '0000', data: { loginResult: 'HIGH_RISK', riskTicket: 'risk_ticket' } } };
+        };
         let emittedError = null;
         api.on('credentialsRefreshError', (e) => { emittedError = e; });
         await api._runTokenRefresh();
