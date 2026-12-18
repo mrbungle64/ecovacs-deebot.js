@@ -5,6 +5,7 @@ const assert = require('assert');
 const axios = require('axios').default;
 const ecovacsDeebot = require('../index.js');
 const { EcovacsAPI } = ecovacsDeebot;
+const { getConfigResponse, decryptWithTestKey } = require('./helpers/auth');
 
 describe('EcovacsAPI Extended tests', function () {
   let originalGet;
@@ -273,30 +274,23 @@ describe('EcovacsAPI Extended tests', function () {
   describe('connect flow with successful API calls', function () {
     it('should complete the entire connect sequence', async function () {
       const api = new EcovacsAPI('deviceId123', 'de');
-      
+
       // We will mock the sequential calls made during connect():
-      // 1. callUserAuthApi('user/login') (axios.get) -> returns uid and accessToken
-      // 2. callUserAuthApi('user/getAuthCode') (axios.get) -> returns authCode
-      // 3. callPortalApi loginByItToken (axios.post) -> returns token (user_access_token) and userId
-      
-      let getCallCount = 0;
-      axios.get = async () => {
-        getCallCount++;
-        if (getCallCount === 1) {
-          return {
-            data: {
-              code: '0000',
-              data: { uid: 'mock_uid', accessToken: 'mock_access_token' }
-            }
-          };
-        } else if (getCallCount === 2) {
-          return {
-            data: {
-              code: '0000',
-              data: { authCode: 'mock_auth_code' }
-            }
-          };
+      // 1. callVerificationApi('common/getConfig') (axios.get) -> returns the RSA public key
+      // 2. callVerificationApi('user/login2') (axios.get) -> returns uid and accessToken
+      // 3. callUserAuthApi('user/getAuthCode') (axios.get) -> returns authCode
+      // 4. callPortalApi loginByItToken (axios.post) -> returns token (user_access_token) and userId
+      let loginParams;
+      axios.get = async (reqUrl, config) => {
+        if (reqUrl.includes('common/getConfig')) {
+          return { data: getConfigResponse };
         }
+        if (reqUrl.includes('user/login2')) {
+          loginParams = config.params;
+          assert.ok(reqUrl.includes('/v2/private/'), 'login2 runs over the v2 private API');
+          return { data: { code: '0000', data: { uid: 'mock_uid', accessToken: 'mock_access_token' } } };
+        }
+        return { data: { code: '0000', data: { authCode: 'mock_auth_code' } } };
       };
 
       axios.post = async () => {
@@ -309,11 +303,66 @@ describe('EcovacsAPI Extended tests', function () {
         };
       };
 
-      const status = await api.connect('user@example.com', 'hashed_pwd');
+      const status = await api.connect('user@example.com', 'plain_pwd');
       assert.strictEqual(status, 'ready');
       assert.strictEqual(api.uid, 'mock_user_id');
       assert.strictEqual(api.authCode, 'mock_auth_code');
       assert.strictEqual(api.user_access_token, 'mock_user_access_token');
+      assert.strictEqual(decryptWithTestKey(loginParams.get('encryptAccount')), 'user@example.com');
+      assert.strictEqual(decryptWithTestKey(loginParams.get('encryptPwd')), 'plain_pwd');
+      assert.strictEqual(loginParams.get('password'), null, 'the password must not be sent unencrypted');
+    });
+
+    it('should throw DeviceVerificationRequired and keep the risk ticket on a HIGH_RISK login', async function () {
+      const api = new EcovacsAPI('deviceId123', 'de');
+      axios.get = async (reqUrl) => {
+        if (reqUrl.includes('common/getConfig')) {
+          return { data: getConfigResponse };
+        }
+        return { data: { code: '0000', data: { loginResult: 'HIGH_RISK', riskTicket: 'risk_ticket' } } };
+      };
+      await assert.rejects(api.connect('user@example.com', 'plain_pwd'), EcovacsAPI.DeviceVerificationRequired);
+      assert.strictEqual(api.riskTicket, 'risk_ticket');
+    });
+
+    it('should throw if a HIGH_RISK login carries no risk ticket', async function () {
+      const api = new EcovacsAPI('deviceId123', 'de');
+      axios.get = async (reqUrl) => {
+        if (reqUrl.includes('common/getConfig')) {
+          return { data: getConfigResponse };
+        }
+        return { data: { code: '0000', data: { loginResult: 'HIGH_RISK' } } };
+      };
+      await assert.rejects(api.connect('user@example.com', 'plain_pwd'), /missing riskTicket/);
+    });
+
+    it('should throw if no password is provided', async function () {
+      const api = new EcovacsAPI('deviceId123', 'de');
+      await assert.rejects(api.connect('user@example.com', ''), /No password provided/);
+    });
+
+    [
+      ['CN accounts', 'cn', '', 'user/loginCheckMobile'],
+      ['yeedi accounts', 'de', 'yeedi.com', 'user/login']
+    ].forEach(([name, country, authDomain, loginPath]) => {
+      it(`should keep the legacy MD5 login for ${name}`, async function () {
+        const api = new EcovacsAPI('deviceId123', country, '', authDomain);
+        const requested = [];
+        let loginParams;
+        axios.get = async (reqUrl, config) => {
+          requested.push(reqUrl);
+          if (reqUrl.includes(loginPath)) {
+            loginParams = config.params;
+            return { data: { code: '0000', data: { uid: 'mock_uid', accessToken: 'mock_access_token' } } };
+          }
+          return { data: { code: '0000', data: { authCode: 'mock_auth_code' } } };
+        };
+        axios.post = async () => ({ data: { result: 'ok', token: 'mock_user_access_token', userId: 'mock_user_id' } });
+
+        assert.strictEqual(await api.connect('user@example.com', 'plain_pwd'), 'ready');
+        assert.strictEqual(loginParams.get('password'), EcovacsAPI.md5('plain_pwd'));
+        assert.ok(!requested.some((u) => u.includes('common/getConfig') || u.includes('login2')), 'no login2 flow');
+      });
     });
   });
 
