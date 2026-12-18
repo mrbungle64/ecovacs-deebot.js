@@ -29,7 +29,6 @@ class ExampleClient {
     async init() {
         const { ACCOUNT_ID, PASSWORD, COUNTRY_CODE, DEVICE_NUMBER = 0, AUTH_DOMAIN = '', CLIENT_DEVICE_ID = '' } = this.config;
 
-        const passwordHash = EcovacsAPI.md5(PASSWORD);
         // Derive the client device id from either the explicitly configured
         // CLIENT_DEVICE_ID or the host machine id. In both cases the
         // DEVICE_NUMBER is folded in so that multiple instances sharing the
@@ -41,7 +40,7 @@ class ExampleClient {
         this.api = new EcovacsAPI(deviceId, COUNTRY_CODE, '', AUTH_DOMAIN);
 
         try {
-            await this.connectWithDeviceVerification(ACCOUNT_ID, passwordHash);
+            await this.connectWithDeviceVerification(ACCOUNT_ID, PASSWORD);
             const devices = await this.api.devices();
 
             if (!devices || devices.length === 0) {
@@ -73,12 +72,12 @@ class ExampleClient {
      * request a code, read it from stdin, then confirm it. Retries on an
      * invalid/expired code.
      * @param {string} accountId - the Ecovacs account id (e-mail)
-     * @param {string} passwordHash - the MD5 password hash
+     * @param {string} password - the plaintext account password
      * @returns {Promise<void>}
      */
-    async connectWithDeviceVerification(accountId, passwordHash) {
+    async connectWithDeviceVerification(accountId, password) {
         try {
-            await this.api.connect(accountId, passwordHash);
+            await this.api.connect(accountId, password);
         } catch (error) {
             if (!(error instanceof EcovacsAPI.DeviceVerificationRequired)) {
                 throw error;
