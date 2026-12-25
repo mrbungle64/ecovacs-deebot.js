@@ -15,8 +15,6 @@ const tools = require('../library/tools');
 async function main() {
     try {
         const settings = getEnvironmentSettings();
-        const passwordHash = EcovacsAPI.md5(settings.password);
-        
         let machineId;
         try {
             machineId = await nodeMachineId.machineId();
@@ -28,7 +26,7 @@ async function main() {
         const api = new EcovacsAPI(deviceId, settings.countryCode, '', settings.authDomain);
 
         console.log('Logging into Ecovacs...');
-        await api.connect(settings.accountId, passwordHash);
+        await api.connect(settings.accountId, settings.password);
         console.log('Login successful.');
 
         const targetCountries = ['DE', 'US', 'JP'];

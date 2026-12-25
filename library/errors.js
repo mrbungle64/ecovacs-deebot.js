@@ -25,8 +25,9 @@ class AuthError extends Error {
 }
 
 /**
- * Thrown when the Ecovacs login endpoint reports response code `1013`, meaning
- * the client device ID must be verified (via an e-mailed code) before login can
+ * Thrown when the Ecovacs login rates the client device as high risk (login
+ * result `HIGH_RISK`) or reports the legacy response code `1013`, meaning the
+ * client device ID must be verified (via an e-mailed code) before login can
  * proceed. Recover by calling `requestDeviceVerificationCode()` followed by
  * `verifyDevice(code)`.
  */
