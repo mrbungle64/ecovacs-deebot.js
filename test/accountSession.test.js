@@ -137,6 +137,28 @@ describe('EcovacsAPI account session', function () {
         assert.strictEqual(api.getAccountSession(), null);
     });
 
+    it("restoreAccountSession() reports '0004' from loginByItToken as AccountSessionRejected and drops the session", async function () {
+        stubAuth();
+        axios.post = async () => ({ data: { result: 'fail', errno: '0004', error: 'user login expired' } });
+        const api = new EcovacsAPI('deviceId123', 'de');
+        const session = { version: 1, uid: 'u', accessToken: 't', deviceId: 'deviceId123', country: 'DE', authDomain: 'ecovacs.com' };
+        await assert.rejects(api.restoreAccountSession(session), (err) => {
+            assert.ok(err instanceof AccountSessionRejected);
+            assert.strictEqual(err.code, '0004');
+            return true;
+        });
+        assert.strictEqual(api.getAccountSession(), null);
+    });
+
+    it('restoreAccountSession() keeps the session on other loginByItToken failures', async function () {
+        stubAuth();
+        axios.post = async () => ({ data: { result: 'fail', errno: '500', error: 'internal error' } });
+        const api = new EcovacsAPI('deviceId123', 'de');
+        const session = { version: 1, uid: 'u', accessToken: 't', deviceId: 'deviceId123', country: 'DE', authDomain: 'ecovacs.com' };
+        await assert.rejects(api.restoreAccountSession(session), (err) => !(err instanceof AccountSessionRejected));
+        assert.notStrictEqual(api.getAccountSession(), null);
+    });
+
     it('restoreAccountSession() passes network errors through unchanged', async function () {
         stubAuth();
         axios.get = async () => { throw new Error('ECONNRESET'); };

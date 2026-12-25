@@ -126,8 +126,13 @@ class EcovacsAPI extends EventEmitter {
       );
     }
 
+    // A wrong password also arrives inside a successful code:"0000" response.
+    if (result?.loginResult === 'PASSWORD_ERROR') {
+      throw new AuthError('Incorrect account id or password', result.loginResult);
+    }
+
     if (!result?.uid || !result?.accessToken) {
-      throw new Error('Unexpected login response: missing uid or accessToken');
+      throw new Error(`Unexpected login response: missing uid or accessToken (loginResult: ${result?.loginResult})`);
     }
 
     return this.loginWithAccountToken(result.uid, result.accessToken);
@@ -865,7 +870,13 @@ class EcovacsAPI extends EventEmitter {
     const response = res.data;
     if ((response['result'] !== 'ok') && (response['ret'] !== 'ok') && (response['msg'] !== 'success')) {
       tools.envLogError(`failure code '${response['errno']}' (${response['error']}) for call '${func}'`);
-      throw new Error(`Failure code ${response['errno']} (${response['error']}) for call ${func}`);
+      const message = `Failure code ${response['errno']} (${response['error']}) for call ${func}`;
+      // '0004' ("user login expired") on loginByItToken: the account session is
+      // no longer valid, or was obtained with another client device id.
+      if (func === 'loginByItToken' && String(response['errno']) === '0004') {
+        throw new AuthError(message, '0004');
+      }
+      throw new Error(message);
     } else {
       tools.envLogPayload(response);
     }

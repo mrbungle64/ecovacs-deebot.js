@@ -336,6 +336,22 @@ describe('EcovacsAPI Extended tests', function () {
       await assert.rejects(api.connect('user@example.com', 'plain_pwd'), /missing riskTicket/);
     });
 
+    [
+      ['PASSWORD_ERROR as invalid credentials', 'PASSWORD_ERROR', (err) => err instanceof EcovacsAPI.AuthError && /Incorrect account id or password/.test(err.message)],
+      ['an unknown login result by name', 'MEDIUM_RISK', /missing uid or accessToken \(loginResult: MEDIUM_RISK\)/]
+    ].forEach(([name, loginResult, expected]) => {
+      it(`should report ${name}`, async function () {
+        const api = new EcovacsAPI('deviceId123', 'de');
+        axios.get = async (reqUrl) => {
+          if (reqUrl.includes('common/getConfig')) {
+            return { data: getConfigResponse };
+          }
+          return { data: { code: '0000', data: { loginResult } } };
+        };
+        await assert.rejects(api.connect('user@example.com', 'plain_pwd'), expected);
+      });
+    });
+
     it('should throw if no password is provided', async function () {
       const api = new EcovacsAPI('deviceId123', 'de');
       await assert.rejects(api.connect('user@example.com', ''), /No password provided/);
