@@ -29,6 +29,17 @@ This directory contains examples for using the `ecovacs-deebot.js` library.
     npm run appTest
     ```
 
+    The `.env` file is loaded if it exists. Variables set in the shell take precedence, so you can
+    also keep the password out of the file:
+
+    ```bash
+    read -rsp "Password: " ECOVACS_PASSWORD; echo
+    export ECOVACS_PASSWORD
+    npm run appTest
+    ```
+
+    > **Note:** `appTest` enables the debug log, which contains access tokens. Do not share it unredacted.
+
 ### Device verification
 
 Ecovacs may require the client device to be verified before the first login
