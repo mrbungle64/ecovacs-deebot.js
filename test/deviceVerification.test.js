@@ -36,13 +36,14 @@ describe('Device verification', function () {
     axios.post = originalPost;
   });
 
-  it('connect() throws DeviceVerificationRequired on the legacy response code 1013', async function () {
+  it('connect() reports the legacy response code 1013 as AuthError, as there is no verification flow for it', async function () {
     const api = new EcovacsAPI('deviceId123', 'cn');
     axios.get = async () => ({ data: { code: '1013', msg: 'verify device' } });
     await assert.rejects(
       api.connect('user@example.com', 'password'),
       (err) => {
-        assert.ok(err instanceof DeviceVerificationRequired, 'expected DeviceVerificationRequired');
+        assert.ok(err instanceof EcovacsAPI.AuthError, 'expected AuthError');
+        assert.ok(!(err instanceof DeviceVerificationRequired), 'must not start the verification flow');
         assert.strictEqual(err.code, '1013');
         return true;
       }

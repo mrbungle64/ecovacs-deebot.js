@@ -12,6 +12,7 @@ export const USER_LOGIN_PATH: "user/login";
 export const USER_LOGIN2_PATH: "user/login2";
 export const USER_LOGIN_RISK_VERIFY_PATH: "user/loginByRiskVerify";
 export const USER_GETAUTHCODE_PATH: "user/getAuthCode";
+export const PERMANENT_LOGIN_ERROR_CODES: string[];
 export const VERIFY_APP_VERSION: "3.14.0";
 export const VERIFY_GETCONFIG_PATH: "common/getConfig";
 export const VERIFY_SENDEMAIL_PATH: "user/sendEmailVerifyCode";

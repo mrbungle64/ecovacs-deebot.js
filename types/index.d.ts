@@ -116,6 +116,7 @@ export class EcovacsAPI extends EventEmitter<any> {
     account: string | undefined;
     riskTicket: any;
     verifyId: any;
+    verificationPublicKey: any;
     /**
      * Finish a login with a freshly obtained account uid + access token (from the
      * password login or from device verification), remember them as the account
@@ -349,7 +350,6 @@ export class EcovacsAPI extends EventEmitter<any> {
      * @private
      */
     private getVerificationPublicKey;
-    verificationPublicKey: any;
     /**
      * Encrypt the account (e-mail) with the device-verification public key using
      * RSA / PKCS#1 v1.5 padding, base64-encoded.
@@ -374,7 +374,6 @@ export class EcovacsAPI extends EventEmitter<any> {
      * response code is logged here – never the full payload.
      * @param {Object} result - the parsed response envelope (`{ code, data, msg }`)
      * @returns {Object|Array} the response `data`
-     * @throws {DeviceVerificationRequired} on code `1013`
      * @throws {InvalidVerificationCode} on code `1012`
      * @private
      */

@@ -20,6 +20,10 @@ exports.USER_LOGIN2_PATH = 'user/login2';
 exports.USER_LOGIN_RISK_VERIFY_PATH = 'user/loginByRiskVerify';
 exports.USER_GETAUTHCODE_PATH = 'user/getAuthCode';
 
+// Login errors that a retry with the same credentials cannot resolve: wrong
+// credentials, or the legacy login (CN / yeedi) being refused with '1013'.
+exports.PERMANENT_LOGIN_ERROR_CODES = ['PASSWORD_ERROR', '1005', '1010', '1013'];
+
 // Login 2 / risk verification endpoints. They run over the private-API host
 // with a distinct app version.
 exports.VERIFY_APP_VERSION = '3.14.0';

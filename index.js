@@ -98,7 +98,9 @@ class EcovacsAPI extends EventEmitter {
       return this.loginWithAccountToken(legacyResult.uid, legacyResult.accessToken);
     }
 
-    // Fetch the key once and encrypt both values with that key.
+    // Fetch the current key for every login (a long-running client must not
+    // depend on an outdated one) and encrypt both values with it.
+    this.verificationPublicKey = null;
     const publicKey = await this.getVerificationPublicKey();
 
     const result = await this.callVerificationApi(
@@ -281,7 +283,7 @@ class EcovacsAPI extends EventEmitter {
 
     if (!result?.uid || !result?.accessToken) {
       throw new Error(
-        'Unexpected verification response: missing uid or accessToken'
+        `Unexpected verification response: missing uid or accessToken (loginResult: ${result?.loginResult})`
       );
     }
 
@@ -481,7 +483,8 @@ class EcovacsAPI extends EventEmitter {
       if (!this._autoRefresh) {
         return;
       }
-      if ((e instanceof DeviceVerificationRequired) || (e instanceof AccountSessionRejected)) {
+      if ((e instanceof DeviceVerificationRequired) || (e instanceof AccountSessionRejected)
+        || constants.PERMANENT_LOGIN_ERROR_CODES.includes(e.code)) {
         this.disableAutoTokenRefresh();
         return;
       }
@@ -740,7 +743,7 @@ class EcovacsAPI extends EventEmitter {
    */
   async callUserAuthApi(loginPath, params) {
     if (loginPath === 'user/login') {
-      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:password})`);
+      tools.envLogHeader(`callUserAuthApi('${loginPath}',{account:accountId,password:passwordHash})`);
     } else {
       // The account access token is a long-lived, persistable secret: mask it
       const loggedParams = params.accessToken ? { ...params, accessToken: '***' } : params;
@@ -786,7 +789,6 @@ class EcovacsAPI extends EventEmitter {
    * response code is logged here – never the full payload.
    * @param {Object} result - the parsed response envelope (`{ code, data, msg }`)
    * @returns {Object|Array} the response `data`
-   * @throws {DeviceVerificationRequired} on code `1013`
    * @throws {InvalidVerificationCode} on code `1012`
    * @private
    */
@@ -806,10 +808,6 @@ class EcovacsAPI extends EventEmitter {
     // '1012' -> supplied verification code invalid/expired.
     if (result.code === '1012') {
       throw new InvalidVerificationCode(result.msg);
-    }
-    // '1013' -> the client device id must be verified before login can proceed.
-    if (result.code === '1013') {
-      throw new DeviceVerificationRequired(result.msg);
     }
     throw new AuthError(`Failure code ${result.code}: ${result.msg}`, result.code);
   }

@@ -173,7 +173,7 @@ api.disableAutoTokenRefresh();
 * **`api.getTokenExpiry()`** returns the absolute timestamp (ms since epoch) at which the token will be refreshed, or `null` before the first login.
 * **`api.getCredentials()`** returns `{ userId, token, expiresAt }`.
 * The **`credentialsUpdated`** event also fires after the initial `connect()`, so you can register the listener before connecting.
-* If an automatic refresh fails, a **`credentialsRefreshError`** event is emitted and the refresh is retried after a short delay. If it cannot succeed without user interaction — the session was rejected and no password is available, or the password login requires device verification — the event carries an `AccountSessionRejected` / `DeviceVerificationRequired` error and the auto refresh is **disabled**.
+* If an automatic refresh fails, a **`credentialsRefreshError`** event is emitted and the refresh is retried after a short delay. If it cannot succeed without user interaction — the session was rejected and no password is available, the password login requires device verification, or the credentials are refused — the event carries an `AccountSessionRejected` / `DeviceVerificationRequired` / `AuthError` error and the auto refresh is **disabled**.
 * For multiple bots sharing one MQTT connection, call `updateUserAccessToken()` on **every** `EcovacsDevice` instance — each one needs its own refreshed REST token. Only the connection owner actually reconnects MQTT; the shared instances just update their token in place.
 
 ### Device verification (e-mail risk check)

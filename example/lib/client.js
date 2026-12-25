@@ -68,7 +68,7 @@ class ExampleClient {
 
     /**
      * Runs the login and, if Ecovacs requires client-device verification
-     * (response code `1013`), performs the two-step e-mail-code flow:
+     * (login rated `HIGH_RISK`), performs the two-step e-mail-code flow:
      * request a code, read it from stdin, then confirm it. Retries on an
      * invalid/expired code.
      * @param {string} accountId - the Ecovacs account id (e-mail)

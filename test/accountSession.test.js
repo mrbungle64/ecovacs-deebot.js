@@ -235,6 +235,28 @@ describe('EcovacsAPI session-based token refresh', function () {
         assert.strictEqual(api.getCredentials().userId, 'portal_user_id', 'a failed refresh must keep the current uid');
     });
 
+    it('disables the refresh when the password fallback is refused as invalid credentials', async function () {
+        stubAuth();
+        const api = new EcovacsAPI('deviceId123', 'de');
+        await api.connect('user@example.com', 'old_password');
+        api.enableAutoTokenRefresh('user@example.com', 'old_password');
+        axios.get = async (reqUrl) => {
+            if (reqUrl.includes('common/getConfig')) {
+                return { data: getConfigResponse };
+            }
+            if (reqUrl.includes('getAuthCode')) {
+                return { data: { code: '1004', msg: 'token expired' } };
+            }
+            return { data: { code: '0000', data: { loginResult: 'PASSWORD_ERROR' } } };
+        };
+        let emittedError = null;
+        api.on('credentialsRefreshError', (e) => { emittedError = e; });
+        await api._runTokenRefresh();
+        assert.strictEqual(emittedError.code, 'PASSWORD_ERROR');
+        assert.strictEqual(api._autoRefresh, null);
+        assert.strictEqual(api._refreshTimer, null);
+    });
+
     it('disables the refresh when the password fallback requires device verification', async function () {
         stubAuth();
         const api = new EcovacsAPI('deviceId123', 'de');
