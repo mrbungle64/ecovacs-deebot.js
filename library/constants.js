@@ -2,6 +2,7 @@
 
 exports.AUTH_GL_API = 'https://gl-{country}-api.{domain}/v1/private/{country}/{lang}/{deviceId}/{appCode}/{appVersion}/{channel}/{deviceType}';
 exports.AUTH_GL_OPENAPI = 'https://gl-{country}-openapi.{domain}/v1/global/auth/getAuthCode';
+exports.AUTH_GL_LOGIN = 'https://gl-{country}-api.{domain}/v2/private/{country}/{lang}/{deviceId}/{appCode}/{appVersion}/{channel}/{deviceType}';
 
 exports.REALM = 'ecouser.net';
 exports.PORTAL_ECOUSER_API = 'https://api-app.dc-{continent}.ww.ecouser.net/api';
@@ -12,15 +13,22 @@ exports.APP_ECOUSER_API = 'https://portal-{continent}.ecouser.net/app';
 exports.APP_ECOUSER_API_CN = 'https://portal.ecouser.net/app';
 
 exports.USER_API_PATH = 'users/user.do';
+// Legacy MD5 password login (still used for CN and yeedi accounts)
 exports.USER_LOGIN_PATH = 'user/login';
+// Encrypted-credentials login with e-mail risk verification (all other accounts)
+exports.USER_LOGIN2_PATH = 'user/login2';
+exports.USER_LOGIN_RISK_VERIFY_PATH = 'user/loginByRiskVerify';
 exports.USER_GETAUTHCODE_PATH = 'user/getAuthCode';
 
-// Device verification (client device-id verification) endpoints. They run over
-// the same private-API host as `user/login` but with a distinct app version.
+// Login errors that a retry with the same credentials cannot resolve: wrong
+// credentials, or the legacy login (CN / yeedi) being refused with '1013'.
+exports.PERMANENT_LOGIN_ERROR_CODES = ['PASSWORD_ERROR', '1005', '1010', '1013'];
+
+// Login 2 / risk verification endpoints. They run over the private-API host
+// with a distinct app version.
 exports.VERIFY_APP_VERSION = '3.14.0';
 exports.VERIFY_GETCONFIG_PATH = 'common/getConfig';
 exports.VERIFY_SENDEMAIL_PATH = 'user/sendEmailVerifyCode';
-exports.VERIFY_DEVICE_PATH = 'user/verifyDevice';
 exports.VERIFY_PUBLIC_KEY_CONFIG_KEY = 'PUBLIC.KEY.CONFIG';
 
 exports.IOT_DEVMANAGER_PATH = 'iot/devmanager.do';

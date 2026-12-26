@@ -11,9 +11,10 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('assert');
 const axios = require('axios').default;
 const { EcovacsAPI, AccountSessionRejected, DeviceVerificationRequired } = require('../index.js');
+const { getConfigResponse } = require('./helpers/auth');
 
 /**
- * Stub the auth HTTP calls. `user/login` and `user/getAuthCode` are GETs, the
+ * Stub the auth HTTP calls. `common/getConfig`, `user/login2` and `user/getAuthCode` are GETs, the
  * portal `loginByItToken` is a POST that answers with a userId different from
  * the account uid. `authCodeResponse` overrides the getAuthCode envelope; every
  * GET URL is recorded in `calls`, the uid sent to getAuthCode in `calls.authCodeUids`.
@@ -23,6 +24,9 @@ function stubAuth({ authCodeResponse } = {}) {
     calls.authCodeUids = [];
     axios.get = async (reqUrl, config) => {
         calls.push(reqUrl);
+        if (reqUrl.includes('common/getConfig')) {
+            return { data: getConfigResponse };
+        }
         if (reqUrl.includes('getAuthCode')) {
             calls.authCodeUids.push(config.params.get('uid'));
             return { data: authCodeResponse || { code: '0000', data: { authCode: 'auth_code' } } };
@@ -74,6 +78,8 @@ describe('EcovacsAPI account session', function () {
         stubAuth();
         const api = new EcovacsAPI('deviceId123', 'de');
         api.account = 'user@example.com';
+        api.riskTicket = 'risk_ticket';
+        api.verifyId = 'verify_id';
         api.encryptAccount = async () => 'encrypted';
         api.callVerificationApi = async () => ({ uid: 'verified_uid', accessToken: 'verified_token' });
         let emitted = null;
@@ -129,6 +135,28 @@ describe('EcovacsAPI account session', function () {
             return true;
         });
         assert.strictEqual(api.getAccountSession(), null);
+    });
+
+    it("restoreAccountSession() reports '0004' from loginByItToken as AccountSessionRejected and drops the session", async function () {
+        stubAuth();
+        axios.post = async () => ({ data: { result: 'fail', errno: '0004', error: 'user login expired' } });
+        const api = new EcovacsAPI('deviceId123', 'de');
+        const session = { version: 1, uid: 'u', accessToken: 't', deviceId: 'deviceId123', country: 'DE', authDomain: 'ecovacs.com' };
+        await assert.rejects(api.restoreAccountSession(session), (err) => {
+            assert.ok(err instanceof AccountSessionRejected);
+            assert.strictEqual(err.code, '0004');
+            return true;
+        });
+        assert.strictEqual(api.getAccountSession(), null);
+    });
+
+    it('restoreAccountSession() keeps the session on other loginByItToken failures', async function () {
+        stubAuth();
+        axios.post = async () => ({ data: { result: 'fail', errno: '500', error: 'internal error' } });
+        const api = new EcovacsAPI('deviceId123', 'de');
+        const session = { version: 1, uid: 'u', accessToken: 't', deviceId: 'deviceId123', country: 'DE', authDomain: 'ecovacs.com' };
+        await assert.rejects(api.restoreAccountSession(session), (err) => !(err instanceof AccountSessionRejected));
+        assert.notStrictEqual(api.getAccountSession(), null);
     });
 
     it('restoreAccountSession() passes network errors through unchanged', async function () {
@@ -207,14 +235,42 @@ describe('EcovacsAPI session-based token refresh', function () {
         assert.strictEqual(api.getCredentials().userId, 'portal_user_id', 'a failed refresh must keep the current uid');
     });
 
+    it('disables the refresh when the password fallback is refused as invalid credentials', async function () {
+        stubAuth();
+        const api = new EcovacsAPI('deviceId123', 'de');
+        await api.connect('user@example.com', 'old_password');
+        api.enableAutoTokenRefresh('user@example.com', 'old_password');
+        axios.get = async (reqUrl) => {
+            if (reqUrl.includes('common/getConfig')) {
+                return { data: getConfigResponse };
+            }
+            if (reqUrl.includes('getAuthCode')) {
+                return { data: { code: '1004', msg: 'token expired' } };
+            }
+            return { data: { code: '0000', data: { loginResult: 'PASSWORD_ERROR' } } };
+        };
+        let emittedError = null;
+        api.on('credentialsRefreshError', (e) => { emittedError = e; });
+        await api._runTokenRefresh();
+        assert.strictEqual(emittedError.code, 'PASSWORD_ERROR');
+        assert.strictEqual(api._autoRefresh, null);
+        assert.strictEqual(api._refreshTimer, null);
+    });
+
     it('disables the refresh when the password fallback requires device verification', async function () {
         stubAuth();
         const api = new EcovacsAPI('deviceId123', 'de');
         await api.connect('user@example.com', 'hash');
         api.enableAutoTokenRefresh('user@example.com', 'hash');
-        axios.get = async (reqUrl) => ({
-            data: reqUrl.includes('getAuthCode') ? { code: '1004', msg: 'token expired' } : { code: '1013', msg: 'verify device' }
-        });
+        axios.get = async (reqUrl) => {
+            if (reqUrl.includes('common/getConfig')) {
+                return { data: getConfigResponse };
+            }
+            if (reqUrl.includes('getAuthCode')) {
+                return { data: { code: '1004', msg: 'token expired' } };
+            }
+            return { data: { code: '0000', data: { loginResult: 'HIGH_RISK', riskTicket: 'risk_ticket' } } };
+        };
         let emittedError = null;
         api.on('credentialsRefreshError', (e) => { emittedError = e; });
         await api._runTokenRefresh();

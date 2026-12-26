@@ -25,15 +25,16 @@ class AuthError extends Error {
 }
 
 /**
- * Thrown when the Ecovacs login endpoint reports response code `1013`, meaning
- * the client device ID must be verified (via an e-mailed code) before login can
- * proceed. Recover by calling `requestDeviceVerificationCode()` followed by
+ * Thrown when the Ecovacs login rates the client device as high risk (login
+ * result `HIGH_RISK`), meaning the client device ID must be verified (via an
+ * e-mailed code) before login can proceed. Recover by calling `requestDeviceVerificationCode()` followed by
  * `verifyDevice(code)`.
  */
 class DeviceVerificationRequired extends AuthError {
   /**
    * @param {string} [message] - a human-readable description
-   * @param {string} [code='1013'] - the Ecovacs API response code
+   * @param {string} [code='1013'] - the error code; defaults to the response code of
+   *   the former login flow, so callers checking `code` keep working
    */
   constructor(message, code = '1013') {
     super(message || 'Device verification required', code);

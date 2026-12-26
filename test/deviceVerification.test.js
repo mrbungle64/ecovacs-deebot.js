@@ -2,37 +2,24 @@
 
 const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('assert');
-const crypto = require('crypto');
 const axios = require('axios').default;
 const ecovacsDeebot = require('../index.js');
+const { getConfigResponse, decryptWithTestKey } = require('./helpers/auth');
 const { EcovacsAPI, DeviceVerificationRequired, InvalidVerificationCode } = ecovacsDeebot;
 
-// A throwaway RSA keypair so the tests can decrypt the `encryptEmail` /
-// `encryptAccount` value the library produces and assert it round-trips.
-const { publicKey: testPublicKey, privateKey: testPrivateKey } = crypto.generateKeyPairSync('rsa', {
-  modulusLength: 2048
-});
-const testPublicKeyBase64Der = testPublicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+/** An API instance that already got a `HIGH_RISK` login result (see `connect()`). */
+function createApiWithRiskTicket() {
+  const api = new EcovacsAPI('deviceId123', 'de');
+  api.account = 'user@example.com';
+  api.riskTicket = 'risk_ticket';
+  return api;
+}
 
-/** The `common/getConfig` response carrying the (test) RSA public key. */
-const getConfigResponse = {
-  code: '0000',
-  data: [
-    { key: 'SOME.OTHER.KEY', value: 'ignored' },
-    { key: 'PUBLIC.KEY.CONFIG', value: JSON.stringify({ publicKey: testPublicKeyBase64Der }) }
-  ]
-};
-
-// Node refuses RSA_PKCS1_PADDING for private decryption unless OpenSSL supports
-// implicit rejection (OpenSSL >= 3.2, i.e. not Node 22.15), so decrypt raw and
-// strip the PKCS#1 v1.5 padding (00 02 <non-zero bytes> 00 <message>) by hand.
-function decryptWithTestKey(base64Cipher) {
-  const block = crypto.privateDecrypt(
-    { key: testPrivateKey, padding: crypto.constants.RSA_NO_PADDING },
-    Buffer.from(base64Cipher, 'base64')
-  );
-  assert.deepStrictEqual([block[0], block[1]], [0, 2], 'expected a PKCS#1 v1.5 encryption block');
-  return block.subarray(block.indexOf(0, 2) + 1).toString('utf8');
+/** An API instance that also requested the e-mailed code (see `requestDeviceVerificationCode()`). */
+function createApiWithVerifyId() {
+  const api = createApiWithRiskTicket();
+  api.verifyId = 'verify_id';
+  return api;
 }
 
 describe('Device verification', function () {
@@ -49,22 +36,22 @@ describe('Device verification', function () {
     axios.post = originalPost;
   });
 
-  it('connect() throws DeviceVerificationRequired on response code 1013', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
+  it('connect() reports the legacy response code 1013 as AuthError, as there is no verification flow for it', async function () {
+    const api = new EcovacsAPI('deviceId123', 'cn');
     axios.get = async () => ({ data: { code: '1013', msg: 'verify device' } });
     await assert.rejects(
-      api.connect('user@example.com', 'hashed_pwd'),
+      api.connect('user@example.com', 'password'),
       (err) => {
-        assert.ok(err instanceof DeviceVerificationRequired, 'expected DeviceVerificationRequired');
+        assert.ok(err instanceof EcovacsAPI.AuthError, 'expected AuthError');
+        assert.ok(!(err instanceof DeviceVerificationRequired), 'must not start the verification flow');
         assert.strictEqual(err.code, '1013');
         return true;
       }
     );
   });
 
-  it('requestDeviceVerificationCode() calls getConfig + sendEmailVerifyCode and RSA-encrypts the email', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+  it('requestDeviceVerificationCode() calls getConfig + sendEmailVerifyCode, RSA-encrypts the email and keeps the verifyId', async function () {
+    const api = createApiWithRiskTicket();
 
     let getConfigCalled = false;
     let sendEmailCalled = false;
@@ -80,7 +67,7 @@ describe('Device verification', function () {
         sendEmailCalled = true;
         capturedSendParams = config.params;
         capturedEncryptEmail = config.params.get('encryptEmail');
-        return { data: { code: '0000', data: {} } };
+        return { data: { code: '0000', data: { verifyId: 'verify_id' } } };
       }
       throw new Error(`unexpected GET ${reqUrl}`);
     };
@@ -89,7 +76,7 @@ describe('Device verification', function () {
 
     assert.ok(getConfigCalled, 'getConfig should be called');
     assert.ok(sendEmailCalled, 'sendEmailVerifyCode should be called');
-    assert.strictEqual(capturedSendParams.get('verifyType'), 'EMAIL_VERIFY_DEVICE');
+    assert.strictEqual(capturedSendParams.get('verifyType'), 'EMAIL_LOGIN_RISK_CHECK');
     assert.strictEqual(capturedSendParams.get('supportChar'), 'N');
     assert.strictEqual(capturedSendParams.get('isForce'), 'N');
     // Request is signed
@@ -98,11 +85,21 @@ describe('Device verification', function () {
     // The encrypted email decrypts back to the account with the test private key
     assert.ok(capturedEncryptEmail, 'encryptEmail should be present');
     assert.strictEqual(decryptWithTestKey(capturedEncryptEmail), 'user@example.com');
+    assert.strictEqual(api.verifyId, 'verify_id');
+  });
+
+  it('requestDeviceVerificationCode() throws if the response carries no verifyId', async function () {
+    const api = createApiWithRiskTicket();
+    axios.get = async (reqUrl) => {
+      if (reqUrl.includes('common/getConfig')) return { data: getConfigResponse };
+      return { data: { code: '0000', data: {} } };
+    };
+    await assert.rejects(api.requestDeviceVerificationCode(), /missing verifyId/);
+    assert.strictEqual(api.verifyId, null);
   });
 
   it('getConfig public key is cached (only fetched once across calls)', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+    const api = createApiWithRiskTicket();
 
     let getConfigCount = 0;
     axios.get = async (reqUrl) => {
@@ -110,7 +107,7 @@ describe('Device verification', function () {
         getConfigCount++;
         return { data: getConfigResponse };
       }
-      return { data: { code: '0000', data: {} } };
+      return { data: { code: '0000', data: { verifyId: 'verify_id' } } };
     };
 
     await api.requestDeviceVerificationCode();
@@ -118,22 +115,18 @@ describe('Device verification', function () {
     assert.strictEqual(getConfigCount, 1, 'getConfig should only run once (cached)');
   });
 
-  it('verifyDevice() trims the code, completes the login and caches the credentials', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+  it('verifyDevice() trims the code, sends the risk ticket, completes the login and caches the credentials', async function () {
+    const api = createApiWithVerifyId();
 
-    let capturedVerifyCode = null;
-    let capturedEncryptAccount = null;
+    let verifyParams = null;
 
     axios.get = async (reqUrl, config) => {
       if (reqUrl.includes('common/getConfig')) {
         return { data: getConfigResponse };
       }
-      if (reqUrl.includes('user/verifyDevice')) {
-        capturedVerifyCode = config.params.get('verifyCode');
-        capturedEncryptAccount = config.params.get('encryptAccount');
-        assert.strictEqual(config.params.get('model'), 'Pixel 7');
-        assert.strictEqual(config.params.get('system'), 'Android 14');
+      if (reqUrl.includes('user/loginByRiskVerify')) {
+        verifyParams = config.params;
+        assert.ok(reqUrl.includes('/v2/private/'), 'loginByRiskVerify runs over the v2 private API');
         return { data: { code: '0000', data: { uid: 'verified_uid', accessToken: 'verified_access_token' } } };
       }
       if (reqUrl.includes('getAuthCode')) {
@@ -149,22 +142,26 @@ describe('Device verification', function () {
     const status = await api.verifyDevice(' 123456 ');
 
     assert.strictEqual(status, 'ready');
-    assert.strictEqual(capturedVerifyCode, '123456', 'code should be trimmed');
-    assert.strictEqual(decryptWithTestKey(capturedEncryptAccount), 'user@example.com');
+    assert.strictEqual(verifyParams.get('verifyCode'), '123456', 'code should be trimmed');
+    assert.strictEqual(verifyParams.get('riskTicket'), 'risk_ticket');
+    assert.strictEqual(verifyParams.get('verifyId'), 'verify_id');
+    assert.strictEqual(decryptWithTestKey(verifyParams.get('encryptEmail')), 'user@example.com');
     // Credentials cached & completeLogin ran loginByItToken
     const creds = api.getCredentials();
     assert.strictEqual(creds.token, 'final_user_token');
     assert.strictEqual(creds.userId, 'final_user_id');
     assert.ok(creds.expiresAt > Date.now(), 'expiry should be tracked');
+    // The ticket is single-use
+    assert.strictEqual(api.riskTicket, null);
+    assert.strictEqual(api.verifyId, null);
   });
 
   it('verifyDevice() emits credentialsUpdated with the fresh credentials', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+    const api = createApiWithVerifyId();
 
     axios.get = async (reqUrl) => {
       if (reqUrl.includes('common/getConfig')) return { data: getConfigResponse };
-      if (reqUrl.includes('user/verifyDevice')) {
+      if (reqUrl.includes('user/loginByRiskVerify')) {
         return { data: { code: '0000', data: { uid: 'u', accessToken: 'a' } } };
       }
       if (reqUrl.includes('getAuthCode')) {
@@ -181,14 +178,13 @@ describe('Device verification', function () {
     assert.strictEqual(emitted.token, 'tok');
   });
 
-  it('verifyDevice() throws InvalidVerificationCode on 1012 and does NOT call loginByItToken', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+  it('verifyDevice() throws InvalidVerificationCode on 1012, does NOT call loginByItToken and keeps the ticket for a retry', async function () {
+    const api = createApiWithVerifyId();
 
     let postCalled = false;
     axios.get = async (reqUrl) => {
       if (reqUrl.includes('common/getConfig')) return { data: getConfigResponse };
-      if (reqUrl.includes('user/verifyDevice')) {
+      if (reqUrl.includes('user/loginByRiskVerify')) {
         return { data: { code: '1012', msg: 'invalid code' } };
       }
       throw new Error(`unexpected GET ${reqUrl}`);
@@ -204,49 +200,46 @@ describe('Device verification', function () {
       }
     );
     assert.strictEqual(postCalled, false, 'loginByItToken must not be called on invalid code');
+    assert.strictEqual(api.riskTicket, 'risk_ticket');
+    assert.strictEqual(api.verifyId, 'verify_id');
   });
 
-  it('verifyDevice() throws if response data is null', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
-    axios.get = async (reqUrl) => {
-      if (reqUrl.includes('common/getConfig')) return { data: getConfigResponse };
-      if (reqUrl.includes('user/verifyDevice')) {
-        return { data: { code: '0000', data: null } };
-      }
-      throw new Error(`unexpected GET ${reqUrl}`);
-    };
-    await assert.rejects(
-      api.verifyDevice('123456'),
-      /Unexpected verifyDevice response \(missing uid or accessToken\)/
-    );
+  [
+    ['is null', null],
+    ['is missing accessToken', { uid: 'verified_uid' }]
+  ].forEach(([description, data]) => {
+    it(`verifyDevice() throws if response data ${description}`, async function () {
+      const api = createApiWithVerifyId();
+      axios.get = async (reqUrl) => {
+        if (reqUrl.includes('common/getConfig')) return { data: getConfigResponse };
+        if (reqUrl.includes('user/loginByRiskVerify')) {
+          return { data: { code: '0000', data } };
+        }
+        throw new Error(`unexpected GET ${reqUrl}`);
+      };
+      await assert.rejects(
+        api.verifyDevice('123456'),
+        /Unexpected verification response: missing uid or accessToken/
+      );
+    });
   });
 
-  it('verifyDevice() throws if response data is missing uid or accessToken', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
-    axios.get = async (reqUrl) => {
-      if (reqUrl.includes('common/getConfig')) return { data: getConfigResponse };
-      if (reqUrl.includes('user/verifyDevice')) {
-        return { data: { code: '0000', data: { uid: 'verified_uid' } } };
-      }
-      throw new Error(`unexpected GET ${reqUrl}`);
-    };
-    await assert.rejects(
-      api.verifyDevice('123456'),
-      /Unexpected verifyDevice response \(missing uid or accessToken\)/
-    );
+  it('verifyDevice() throws if no code is provided', async function () {
+    await assert.rejects(createApiWithVerifyId().verifyDevice('  '), /No verification code provided/);
   });
 
-  it('verifyDevice()/requestDeviceVerificationCode() throw if no account is set', async function () {
+  it('requestDeviceVerificationCode()/verifyDevice() throw if connect() did not get a risk ticket', async function () {
     const api = new EcovacsAPI('deviceId123', 'de');
-    await assert.rejects(api.requestDeviceVerificationCode(), /No account set/);
-    await assert.rejects(api.verifyDevice('123456'), /No account set/);
+    await assert.rejects(api.requestDeviceVerificationCode(), /Call connect\(\) first/);
+    await assert.rejects(api.verifyDevice('123456'), /Request an email verification code first/);
+  });
+
+  it('verifyDevice() throws if the verification code was not requested', async function () {
+    await assert.rejects(createApiWithRiskTicket().verifyDevice('123456'), /Request an email verification code first/);
   });
 
   it('requestDeviceVerificationCode() throws if getConfig returns invalid JSON', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+    const api = createApiWithRiskTicket();
     axios.get = async () => ({
       data: {
         code: '0000',
@@ -262,8 +255,7 @@ describe('Device verification', function () {
   });
 
   it('requestDeviceVerificationCode() throws if getConfig value does not contain publicKey', async function () {
-    const api = new EcovacsAPI('deviceId123', 'de');
-    api.account = 'user@example.com';
+    const api = createApiWithRiskTicket();
     axios.get = async () => ({
       data: {
         code: '0000',
@@ -312,7 +304,7 @@ describe('Device verification', function () {
 
     it('connectWithDeviceVerification throws immediately and does not call requestDeviceVerificationCode if stdin is not TTY', async function () {
       await assert.rejects(
-        client.connectWithDeviceVerification('user@example.com', 'password_hash'),
+        client.connectWithDeviceVerification('user@example.com', 'password'),
         /Verification required, but stdin is not interactive \(not a TTY\)/
       );
     });

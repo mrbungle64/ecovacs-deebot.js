@@ -12,13 +12,15 @@ const { describe, it, beforeEach, afterEach } = require('node:test');
 const assert = require('assert');
 const axios = require('axios').default;
 const { EcovacsAPI } = require('../index.js');
+const { getConfigResponse } = require('./helpers/auth');
 
-/** Stub the three connect() HTTP calls (2x GET, 1x POST). */
+/** Stub the connect() HTTP calls (getConfig, login2 and getAuthCode GETs, loginByItToken POST). */
 function stubConnect({ last } = {}) {
-    let getCallCount = 0;
-    axios.get = async () => {
-        getCallCount++;
-        if (getCallCount === 1) {
+    axios.get = async (reqUrl) => {
+        if (reqUrl.includes('common/getConfig')) {
+            return { data: getConfigResponse };
+        }
+        if (reqUrl.includes('user/login2')) {
             return { data: { code: '0000', data: { uid: 'mock_uid', accessToken: 'mock_access_token' } } };
         }
         return { data: { code: '0000', data: { authCode: 'mock_auth_code' } } };

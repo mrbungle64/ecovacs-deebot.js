@@ -57,15 +57,25 @@ class EcovacsAPI extends EventEmitter {
   }
 
   /**
-   * @param {string} accountId - The account ID (Email or Ecovacs ID)
-   * @param {string} passwordHash - The password hash
+   * Log in with the account credentials. The password is passed in plaintext:
+   * it is RSA-encrypted before it is sent (`user/login2`); CN and yeedi accounts
+   * still use the legacy login, which sends its MD5 hash. If the cloud rates the
+   * login as high risk (new client device), it throws
+   * {@link DeviceVerificationRequired}; continue with
+   * {@link requestDeviceVerificationCode} and {@link verifyDevice}.
+   * @param {string} accountId - Account e-mail
+   * @param {string} password - Plaintext password
    * @returns {Promise<string>}
+   * @throws {DeviceVerificationRequired} if the e-mail verification is required (not for CN / yeedi accounts)
    */
-  async connect(accountId, passwordHash) {
-    tools.envLogHeader(`connect(accountId,passwordHash)`);
+  async connect(accountId, password) {
+    tools.envLogHeader('connect(accountId,password)');
 
     if (!accountId) {
       throw new Error('No account ID provided');
+    }
+    if (typeof password !== 'string' || !password.length) {
+      throw new Error('No password provided');
     }
     if (!this.country) {
       throw new Error('No country code provided');
@@ -74,14 +84,59 @@ class EcovacsAPI extends EventEmitter {
       throw new Error('Wrong or unknown country code provided');
     }
 
-    // Remember the account so a subsequent device-verification flow
-    // (requestDeviceVerificationCode/verifyDevice) can encrypt the same e-mail.
     this.account = accountId;
+    this.riskTicket = null;
+    this.verifyId = null;
 
-    const result = await this.callUserAuthApi(this.getLoginPath(), {
-      'account': accountId,
-      'password': passwordHash
-    });
+    // TODO: login2 is untested for CN and yeedi accounts, they keep the legacy
+    // MD5 login (which has no e-mail verification).
+    if (this.country === 'CN' || this.authDomain === constants.AUTH_DOMAIN_YD) {
+      const legacyResult = await this.callUserAuthApi(this.getLoginPath(), {
+        'account': accountId,
+        'password': EcovacsAPI.md5(password)
+      });
+      return this.loginWithAccountToken(legacyResult.uid, legacyResult.accessToken);
+    }
+
+    // Fetch the current key for every login (a long-running client must not
+    // depend on an outdated one) and encrypt both values with it.
+    this.verificationPublicKey = null;
+    const publicKey = await this.getVerificationPublicKey();
+
+    const result = await this.callVerificationApi(
+      constants.USER_LOGIN2_PATH,
+      {
+        encryptAccount: EcovacsAPI.encryptWithPublicKey(
+          accountId, publicKey
+        ),
+        encryptPwd: EcovacsAPI.encryptWithPublicKey(
+          password, publicKey
+        )
+      }
+    );
+
+    // HIGH_RISK arrives inside a successful code:"0000" response.
+    if (result?.loginResult === 'HIGH_RISK') {
+      if (!result.riskTicket) {
+        throw new Error('Login verification response is missing riskTicket');
+      }
+
+      this.riskTicket = result.riskTicket;
+
+      throw new DeviceVerificationRequired(
+        'Email verification required for this device'
+      );
+    }
+
+    // A wrong password also arrives inside a successful code:"0000" response.
+    if (result?.loginResult === 'PASSWORD_ERROR') {
+      throw new AuthError('Incorrect account id or password', result.loginResult);
+    }
+
+    if (!result?.uid || !result?.accessToken) {
+      throw new Error(`Unexpected login response: missing uid or accessToken (loginResult: ${result?.loginResult})`);
+    }
+
     return this.loginWithAccountToken(result.uid, result.accessToken);
   }
 
@@ -156,12 +211,13 @@ class EcovacsAPI extends EventEmitter {
    * Request an e-mailed device-verification code for the account used with
    * {@link connect}. This is step one of the two-step device-verification flow
    * that Ecovacs requires when {@link connect} throws a
-   * {@link DeviceVerificationRequired} (response code `1013`): the cloud sends a
-   * code to the account's e-mail address. Confirm it with {@link verifyDevice}.
+   * {@link DeviceVerificationRequired} (the login was rated `HIGH_RISK`): the
+   * cloud sends a code to the account's e-mail address. Confirm it with
+   * {@link verifyDevice}.
    *
    * ```js
    * try {
-   *   await api.connect(account, passwordHash);
+   *   await api.connect(account, password);
    * } catch (e) {
    *   if (e instanceof EcovacsAPI.DeviceVerificationRequired) {
    *     await api.requestDeviceVerificationCode();
@@ -173,16 +229,27 @@ class EcovacsAPI extends EventEmitter {
    * @returns {Promise<void>}
    */
   async requestDeviceVerificationCode() {
-    if (!this.account) {
-      throw new Error('No account set – call connect() first');
+    if (!this.account || !this.riskTicket) {
+      throw new Error('Call connect() first to obtain a login risk ticket');
     }
-    const encryptEmail = await this.encryptAccount(this.account);
-    await this.callVerificationApi(constants.VERIFY_SENDEMAIL_PATH, {
-      'encryptEmail': encryptEmail,
-      'verifyType': 'EMAIL_VERIFY_DEVICE',
-      'supportChar': 'N',
-      'isForce': 'N'
-    });
+
+    this.verifyId = null;
+
+    const result = await this.callVerificationApi(
+      constants.VERIFY_SENDEMAIL_PATH,
+      {
+        encryptEmail: await this.encryptAccount(this.account),
+        verifyType: 'EMAIL_LOGIN_RISK_CHECK',
+        supportChar: 'N',
+        isForce: 'N'
+      }
+    );
+
+    if (!result?.verifyId) {
+      throw new Error('Verification response is missing verifyId');
+    }
+
+    this.verifyId = result.verifyId;
   }
 
   /**
@@ -196,21 +263,34 @@ class EcovacsAPI extends EventEmitter {
    * @fires EcovacsAPI#credentialsUpdated
    */
   async verifyDevice(code) {
-    if (!this.account) {
-      throw new Error('No account set – call connect() first');
+    if (!this.account || !this.riskTicket || !this.verifyId) {
+      throw new Error('Request an email verification code first');
     }
-    const encryptAccount = await this.encryptAccount(this.account);
-    const result = await this.callVerificationApi(constants.VERIFY_DEVICE_PATH, {
-      'encryptAccount': encryptAccount,
-      'backUpEmail': '',
-      'verifyCode': String(code).trim(),
-      'model': 'Pixel 7',
-      'system': 'Android 14'
-    });
-    if (!result || !result.uid || !result.accessToken) {
-      throw new Error('Unexpected verifyDevice response (missing uid or accessToken)');
+
+    const verifyCode = String(code ?? '').trim();
+    if (!verifyCode) {
+      throw new Error('No verification code provided');
     }
-    return this.loginWithAccountToken(result['uid'], result['accessToken']);
+    const result = await this.callVerificationApi(
+      constants.USER_LOGIN_RISK_VERIFY_PATH,
+      {
+        riskTicket: this.riskTicket,
+        encryptEmail: await this.encryptAccount(this.account),
+        verifyId: this.verifyId,
+        verifyCode
+      }
+    );
+
+    if (!result?.uid || !result?.accessToken) {
+      throw new Error(
+        `Unexpected verification response: missing uid or accessToken (loginResult: ${result?.loginResult})`
+      );
+    }
+
+    this.riskTicket = null;
+    this.verifyId = null;
+
+    return this.loginWithAccountToken(result.uid, result.accessToken);
   }
 
   /**
@@ -244,7 +324,7 @@ class EcovacsAPI extends EventEmitter {
    *   await api.restoreAccountSession(savedSession);
    * } catch (e) {
    *   if (!(e instanceof EcovacsAPI.AccountSessionRejected)) throw e;
-   *   await api.connect(account, passwordHash); // may require device verification
+   *   await api.connect(account, password); // may require device verification
    * }
    * ```
    * @param {import('./library/typedefs').AccountSession} session - the stored session
@@ -321,25 +401,28 @@ class EcovacsAPI extends EventEmitter {
    * account session (no password login) and emits a
    * {@link EcovacsAPI#event:credentialsUpdated} event with the new credentials.
    * Only if the cloud rejects the session does it fall back to a password login
-   * – which may require device verification – and only if `passwordHash` was
+   * – which may require device verification – and only if `password` was
    * given. Wire it to your bot(s) so the refreshed token is applied:
    *
    * ```js
    * api.on('credentialsUpdated', (c) => vacbot.updateUserAccessToken(c.token));
-   * api.enableAutoTokenRefresh(accountId, passwordHash);
+   * api.enableAutoTokenRefresh(accountId, password);
    * ```
    *
    * @param {string} [accountId] - the account ID (same as used for `connect()`)
-   * @param {string} [passwordHash] - the password hash (same as used for `connect()`);
+   * @param {string} [password] - the plaintext password (same as used for `connect()`);
    *   omit both to refresh from the account session only
    * @returns {EcovacsAPI} this (for chaining)
    * @throws {Error} if neither an account session nor a password is available
    */
-  enableAutoTokenRefresh(accountId, passwordHash) {
-    if (!this.loginAccessToken && !passwordHash) {
-      throw new Error('No account session or password available for token refresh – log in first');
+  enableAutoTokenRefresh(accountId, password) {
+    if (!this.loginAccessToken && !password) {
+      throw new Error(
+        'No account session or password available for token refresh – log in first'
+      );
     }
-    this._autoRefresh = { accountId, passwordHash };
+
+    this._autoRefresh = { accountId, password };
     this._scheduleTokenRefresh();
     return this;
   }
@@ -397,7 +480,11 @@ class EcovacsAPI extends EventEmitter {
        * @type {Error}
        */
       this.emit('credentialsRefreshError', e);
-      if ((e instanceof DeviceVerificationRequired) || (e instanceof AccountSessionRejected)) {
+      if (!this._autoRefresh) {
+        return;
+      }
+      if ((e instanceof DeviceVerificationRequired) || (e instanceof AccountSessionRejected)
+        || constants.PERMANENT_LOGIN_ERROR_CODES.includes(e.code)) {
         this.disableAutoTokenRefresh();
         return;
       }
@@ -413,26 +500,34 @@ class EcovacsAPI extends EventEmitter {
 
   /**
    * Renew the credentials from the account session; fall back to a password
-   * login only if the session was rejected and a password hash is available.
+   * login only if the session was rejected and a plaintext password is available.
    * @returns {Promise<string>} `'ready'` on success
    * @private
    */
   async _refreshCredentials() {
-    const { accountId, passwordHash } = this._autoRefresh;
+    const { accountId, password } = this._autoRefresh;
+
     if (this.loginAccessToken) {
       try {
         return await this.loginWithAccountSession();
       } catch (e) {
-        if (!(e instanceof AccountSessionRejected) || !passwordHash) {
+        if (!(e instanceof AccountSessionRejected) || !password) {
           throw e;
         }
-        tools.envLogNotice('account session rejected – falling back to password login');
+
+        tools.envLogNotice(
+          'account session rejected – falling back to password login'
+        );
       }
     }
-    if (!passwordHash) {
-      throw new AccountSessionRejected('No account session available for token refresh');
+
+    if (!password) {
+      throw new AccountSessionRejected(
+        'No account session available for token refresh'
+      );
     }
-    return this.connect(accountId, passwordHash);
+
+    return this.connect(accountId, password);
   }
 
   /**
@@ -694,7 +789,6 @@ class EcovacsAPI extends EventEmitter {
    * response code is logged here – never the full payload.
    * @param {Object} result - the parsed response envelope (`{ code, data, msg }`)
    * @returns {Object|Array} the response `data`
-   * @throws {DeviceVerificationRequired} on code `1013`
    * @throws {InvalidVerificationCode} on code `1012`
    * @private
    */
@@ -715,10 +809,6 @@ class EcovacsAPI extends EventEmitter {
     if (result.code === '1012') {
       throw new InvalidVerificationCode(result.msg);
     }
-    // '1013' -> the client device id must be verified before login can proceed.
-    if (result.code === '1013') {
-      throw new DeviceVerificationRequired(result.msg);
-    }
     throw new AuthError(`Failure code ${result.code}: ${result.msg}`, result.code);
   }
 
@@ -731,6 +821,8 @@ class EcovacsAPI extends EventEmitter {
     let portalPath = constants.AUTH_GL_API;
     if (loginPath === constants.USER_GETAUTHCODE_PATH) {
       portalPath = constants.AUTH_GL_OPENAPI;
+    } else if (loginPath === constants.USER_LOGIN2_PATH || loginPath === constants.USER_LOGIN_RISK_VERIFY_PATH) {
+      portalPath = constants.AUTH_GL_LOGIN;
     }
     portalPath = tools.formatString(portalPath, { domain: this.authDomain });
     if (this.country === 'CN') {
@@ -776,7 +868,13 @@ class EcovacsAPI extends EventEmitter {
     const response = res.data;
     if ((response['result'] !== 'ok') && (response['ret'] !== 'ok') && (response['msg'] !== 'success')) {
       tools.envLogError(`failure code '${response['errno']}' (${response['error']}) for call '${func}'`);
-      throw new Error(`Failure code ${response['errno']} (${response['error']}) for call ${func}`);
+      const message = `Failure code ${response['errno']} (${response['error']}) for call ${func}`;
+      // '0004' ("user login expired") on loginByItToken: the account session is
+      // no longer valid, or was obtained with another client device id.
+      if (func === 'loginByItToken' && String(response['errno']) === '0004') {
+        throw new AuthError(message, '0004');
+      }
+      throw new Error(message);
     } else {
       tools.envLogPayload(response);
     }

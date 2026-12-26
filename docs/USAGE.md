@@ -39,9 +39,6 @@ const authDomain = '';
 
 async function main() {
     try {
-        // MD5 hash of the password is required by the API
-        const passwordHash = EcovacsAPI.md5(password);
-        
         // Generate a unique device ID identifying this client machine
         const deviceNumber = 0; 
         const deviceId = EcovacsAPI.getDeviceId(nodeMachineId.machineIdSync(), deviceNumber);
@@ -51,7 +48,7 @@ async function main() {
         const api = new EcovacsAPI(deviceId, countryCode, '', authDomain);
         
         console.log("Connecting to the HTTP API...");
-        await api.connect(accountId, passwordHash);
+        await api.connect(accountId, password);
         
         // Retrieve all registered devices on the account
         const devices = await api.devices();
@@ -142,6 +139,8 @@ async function main() {
 main();
 ```
 
+> **Note:** `connect()` takes the **plaintext** password (earlier versions expected its MD5 hash); it is RSA-encrypted before it is sent. CN and yeedi accounts still use the legacy login, where the library hashes the password itself and no e-mail verification is available.
+
 ---
 
 ## 3. Core API Components Explained
@@ -163,24 +162,24 @@ api.on('credentialsUpdated', (creds) => {
 });
 
 // Re-authenticate automatically before the token expires
-api.enableAutoTokenRefresh(accountId, passwordHash);
+api.enableAutoTokenRefresh(accountId, password);
 
 // ... and when shutting down:
 api.disableAutoTokenRefresh();
 ```
 
-* The refresh renews the token from the **account session** (see below) — **no password login**, so it does not run into device verification (`1013`) again. Only if the cloud rejects the session does it fall back to a password login, and only if `passwordHash` was passed. Call `api.enableAutoTokenRefresh()` without arguments to refresh from the session only.
+* The refresh renews the token from the **account session** (see below) — **no password login**, so it does not run into device verification again. Only if the cloud rejects the session does it fall back to a password login, and only if `password` was passed. Call `api.enableAutoTokenRefresh()` without arguments to refresh from the session only.
 * The refresh runs **24 hours before** the token expires (at most half of its validity), leaving time for retries or a re-verification.
 * **`api.getTokenExpiry()`** returns the absolute timestamp (ms since epoch) at which the token will be refreshed, or `null` before the first login.
 * **`api.getCredentials()`** returns `{ userId, token, expiresAt }`.
 * The **`credentialsUpdated`** event also fires after the initial `connect()`, so you can register the listener before connecting.
-* If an automatic refresh fails, a **`credentialsRefreshError`** event is emitted and the refresh is retried after a short delay. If it cannot succeed without user interaction — the session was rejected and no password is available, or the password login requires device verification — the event carries an `AccountSessionRejected` / `DeviceVerificationRequired` error and the auto refresh is **disabled**.
+* If an automatic refresh fails, a **`credentialsRefreshError`** event is emitted and the refresh is retried after a short delay. If it cannot succeed without user interaction — the session was rejected and no password is available, the password login requires device verification, or the credentials are refused — the event carries an `AccountSessionRejected` / `DeviceVerificationRequired` / `AuthError` error and the auto refresh is **disabled**.
 * For multiple bots sharing one MQTT connection, call `updateUserAccessToken()` on **every** `EcovacsDevice` instance — each one needs its own refreshed REST token. Only the connection owner actually reconnects MQTT; the shared instances just update their token in place.
 
-### Device verification (login code `1013`)
+### Device verification (e-mail risk check)
 Ecovacs may require a one-time **device verification** the first time a new client (a new `deviceId`) logs in. In that case `api.connect()` does not return a token but **throws** — the cloud e-mails a short code to the account owner, and the login is only completed once that code is confirmed. The library exposes this as a two-step flow:
 
-* `api.connect()` throws **`EcovacsAPI.DeviceVerificationRequired`** (response code `1013`) instead of resolving.
+* `api.connect()` throws **`EcovacsAPI.DeviceVerificationRequired`** instead of resolving (the cloud rated the login `HIGH_RISK`).
 * `api.requestDeviceVerificationCode()` → triggers the verification e-mail.
 * `api.verifyDevice(code)` → confirms the code, finishes the login, and fires `credentialsUpdated` (the same event / token-refresh path as a normal login). Surrounding whitespace in `code` is trimmed.
 * If the entered code is wrong or expired, `verifyDevice()` throws **`EcovacsAPI.InvalidVerificationCode`** (response code `1012`) — let the user re-enter it instead of failing hard.
@@ -188,9 +187,9 @@ Ecovacs may require a one-time **device verification** the first time a new clie
 Both error classes are exported (`EcovacsAPI.DeviceVerificationRequired` / `EcovacsAPI.InvalidVerificationCode`, also at the package root) so you can branch with `instanceof`.
 
 ```javascript
-async function connectWithVerification(api, accountId, passwordHash, promptForCode) {
+async function connectWithVerification(api, accountId, password, promptForCode) {
     try {
-        await api.connect(accountId, passwordHash);
+        await api.connect(accountId, password);
     } catch (e) {
         if (!(e instanceof EcovacsAPI.DeviceVerificationRequired)) {
             throw e; // unrelated auth/network error – handle as before
@@ -218,9 +217,9 @@ async function connectWithVerification(api, accountId, passwordHash, promptForCo
 }
 ```
 
-**Important — reuse the same `api` instance:** call `requestDeviceVerificationCode()` and `verifyDevice()` on the **same** `EcovacsAPI` object whose `connect()` threw `1013`. It keeps the internal state (account, cached RSA key) needed to encrypt the request; a fresh instance would lose it.
+**Important — reuse the same `api` instance:** call `requestDeviceVerificationCode()` and `verifyDevice()` on the **same** `EcovacsAPI` object whose `connect()` threw `DeviceVerificationRequired`. It keeps the internal state (account, risk ticket, cached RSA key) needed to continue the login; a fresh instance would lose it.
 
-**Avoid repeated verification — persist your `deviceId`:** the cloud ties verification to the client `deviceId`. If that value changes between runs, you get a new `1013` each time. Deriving it from `machineIdSync()` is fine for a short-lived script, but on hosts where the machine ID is not stable (e.g. rebuilt containers) you should **generate the `deviceId` once and persist it** (config file, database, secret store), then reuse it on every subsequent start. Keep **one `deviceId` per account** — not per device.
+**Avoid repeated verification — persist your `deviceId`:** the cloud ties verification to the client `deviceId`. If that value changes between runs, you get a new verification request each time. Deriving it from `machineIdSync()` is fine for a short-lived script, but on hosts where the machine ID is not stable (e.g. rebuilt containers) you should **generate the `deviceId` once and persist it** (config file, database, secret store), then reuse it on every subsequent start. Keep **one `deviceId` per account** — not per device.
 
 **Logging:** never log the entered code or the resulting tokens; log status transitions and response codes only (the library itself does not log payloads).
 
@@ -238,9 +237,9 @@ try {
     if (!(e instanceof EcovacsAPI.AccountSessionRejected)) {
         throw e; // network error – retry later, keep the saved session
     }
-    await connectWithVerification(api, accountId, passwordHash, promptForCode);
+    await connectWithVerification(api, accountId, password, promptForCode);
 }
-api.enableAutoTokenRefresh(accountId, passwordHash);
+api.enableAutoTokenRefresh(accountId, password);
 ```
 
 * **`api.getAccountSession()`** returns the current session as a plain JSON object (`{ version, uid, accessToken, deviceId, country, authDomain }`), or `null` before the first login.

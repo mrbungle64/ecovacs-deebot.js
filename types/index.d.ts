@@ -101,12 +101,22 @@ export class EcovacsAPI extends EventEmitter<any> {
     authDomain: string;
     resource: string;
     /**
-     * @param {string} accountId - The account ID (Email or Ecovacs ID)
-     * @param {string} passwordHash - The password hash
+     * Log in with the account credentials. The password is passed in plaintext:
+     * it is RSA-encrypted before it is sent (`user/login2`); CN and yeedi accounts
+     * still use the legacy login, which sends its MD5 hash. If the cloud rates the
+     * login as high risk (new client device), it throws
+     * {@link DeviceVerificationRequired}; continue with
+     * {@link requestDeviceVerificationCode} and {@link verifyDevice}.
+     * @param {string} accountId - Account e-mail
+     * @param {string} password - Plaintext password
      * @returns {Promise<string>}
+     * @throws {DeviceVerificationRequired} if the e-mail verification is required (not for CN / yeedi accounts)
      */
-    connect(accountId: string, passwordHash: string): Promise<string>;
+    connect(accountId: string, password: string): Promise<string>;
     account: string | undefined;
+    riskTicket: any;
+    verifyId: any;
+    verificationPublicKey: any;
     /**
      * Finish a login with a freshly obtained account uid + access token (from the
      * password login or from device verification), remember them as the account
@@ -140,12 +150,13 @@ export class EcovacsAPI extends EventEmitter<any> {
      * Request an e-mailed device-verification code for the account used with
      * {@link connect}. This is step one of the two-step device-verification flow
      * that Ecovacs requires when {@link connect} throws a
-     * {@link DeviceVerificationRequired} (response code `1013`): the cloud sends a
-     * code to the account's e-mail address. Confirm it with {@link verifyDevice}.
+     * {@link DeviceVerificationRequired} (the login was rated `HIGH_RISK`): the
+     * cloud sends a code to the account's e-mail address. Confirm it with
+     * {@link verifyDevice}.
      *
      * ```js
      * try {
-     *   await api.connect(account, passwordHash);
+     *   await api.connect(account, password);
      * } catch (e) {
      *   if (e instanceof EcovacsAPI.DeviceVerificationRequired) {
      *     await api.requestDeviceVerificationCode();
@@ -186,7 +197,7 @@ export class EcovacsAPI extends EventEmitter<any> {
      *   await api.restoreAccountSession(savedSession);
      * } catch (e) {
      *   if (!(e instanceof EcovacsAPI.AccountSessionRejected)) throw e;
-     *   await api.connect(account, passwordHash); // may require device verification
+     *   await api.connect(account, password); // may require device verification
      * }
      * ```
      * @param {import('./library/typedefs').AccountSession} session - the stored session
@@ -222,24 +233,24 @@ export class EcovacsAPI extends EventEmitter<any> {
      * account session (no password login) and emits a
      * {@link EcovacsAPI#event:credentialsUpdated} event with the new credentials.
      * Only if the cloud rejects the session does it fall back to a password login
-     * – which may require device verification – and only if `passwordHash` was
+     * – which may require device verification – and only if `password` was
      * given. Wire it to your bot(s) so the refreshed token is applied:
      *
      * ```js
      * api.on('credentialsUpdated', (c) => vacbot.updateUserAccessToken(c.token));
-     * api.enableAutoTokenRefresh(accountId, passwordHash);
+     * api.enableAutoTokenRefresh(accountId, password);
      * ```
      *
      * @param {string} [accountId] - the account ID (same as used for `connect()`)
-     * @param {string} [passwordHash] - the password hash (same as used for `connect()`);
+     * @param {string} [password] - the plaintext password (same as used for `connect()`);
      *   omit both to refresh from the account session only
      * @returns {EcovacsAPI} this (for chaining)
      * @throws {Error} if neither an account session nor a password is available
      */
-    enableAutoTokenRefresh(accountId?: string, passwordHash?: string): EcovacsAPI;
+    enableAutoTokenRefresh(accountId?: string, password?: string): EcovacsAPI;
     _autoRefresh: {
         accountId: string | undefined;
-        passwordHash: string | undefined;
+        password: string | undefined;
     } | null | undefined;
     /**
      * Disable automatic token refresh and cancel any pending refresh timer.
@@ -261,7 +272,7 @@ export class EcovacsAPI extends EventEmitter<any> {
     private _runTokenRefresh;
     /**
      * Renew the credentials from the account session; fall back to a password
-     * login only if the session was rejected and a password hash is available.
+     * login only if the session was rejected and a plaintext password is available.
      * @returns {Promise<string>} `'ready'` on success
      * @private
      */
@@ -339,7 +350,6 @@ export class EcovacsAPI extends EventEmitter<any> {
      * @private
      */
     private getVerificationPublicKey;
-    verificationPublicKey: any;
     /**
      * Encrypt the account (e-mail) with the device-verification public key using
      * RSA / PKCS#1 v1.5 padding, base64-encoded.
@@ -364,7 +374,6 @@ export class EcovacsAPI extends EventEmitter<any> {
      * response code is logged here – never the full payload.
      * @param {Object} result - the parsed response envelope (`{ code, data, msg }`)
      * @returns {Object|Array} the response `data`
-     * @throws {DeviceVerificationRequired} on code `1013`
      * @throws {InvalidVerificationCode} on code `1012`
      * @private
      */
