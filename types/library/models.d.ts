@@ -796,6 +796,12 @@ export const KnownDeebotModels: {
         capabilities: string[];
         type: string;
     };
+    dj8zpr: {
+        name: string;
+        smartType: string;
+        capabilities: string[];
+        type: string;
+    };
     "85nbtp": {
         name: string;
         smartType: string;

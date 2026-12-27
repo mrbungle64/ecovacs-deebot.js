@@ -30,6 +30,7 @@ declare const _exports: ({
             CustomEvent: false;
             DecompressionStream: false;
             DOMException: false;
+            ErrorEvent: false;
             Event: false;
             EventTarget: false;
             exports: true;
@@ -38,6 +39,7 @@ declare const _exports: ({
             FormData: false;
             global: false;
             Headers: false;
+            localStorage: false;
             MessageChannel: false;
             MessageEvent: false;
             MessagePort: false;
@@ -54,6 +56,7 @@ declare const _exports: ({
             PerformanceResourceTiming: false;
             process: false;
             queueMicrotask: false;
+            QuotaExceededError: false;
             ReadableByteStreamController: false;
             ReadableStream: false;
             ReadableStreamBYOBReader: false;
@@ -63,11 +66,14 @@ declare const _exports: ({
             Request: false;
             require: false;
             Response: false;
+            sessionStorage: false;
             setImmediate: false;
             setInterval: false;
             setTimeout: false;
+            Storage: false;
             structuredClone: false;
             SubtleCrypto: false;
+            Temporal: false;
             TextDecoder: false;
             TextDecoderStream: false;
             TextEncoder: false;
@@ -75,6 +81,7 @@ declare const _exports: ({
             TransformStream: false;
             TransformStreamDefaultController: false;
             URL: false;
+            URLPattern: false;
             URLSearchParams: false;
             WebAssembly: false;
             WebSocket: false;

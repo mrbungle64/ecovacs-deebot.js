@@ -1,6 +1,6 @@
 {
   "name": "ecovacs-deebot",
-  "version": "1.0.0-alpha.23",
+  "version": "1.0.0-alpha.26",
   "description": "Library for running Ecovacs Deebot vacuum cleaner robots",
   "main": "index.js",
   "types": "./types/index.d.ts",
@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "test_windows": "SET NODE_ENV=test && node --test",
     "test:coverage": "NODE_ENV=test node --test --experimental-test-coverage",
-    "appTest": "NODE_ENV=dev node example/app.js",
+    "appTest": "NODE_ENV=dev node --env-file-if-exists=.env example/app.js",
     "exportTypes": "node_modules/typescript/bin/tsc --declaration --allowJs --emitDeclarationOnly --resolveJsonModule --outDir types",
     "exportAndCheckTypes": "node_modules/typescript/bin/tsc --declaration --allowJs --emitDeclarationOnly --resolveJsonModule --checkJs --outDir types"
   },
@@ -32,10 +32,10 @@
     "url": "git+https://github.com/mrbungle64/ecovacs-deebot.js.git"
   },
   "dependencies": {
-    "axios": "1.16.1",
+    "axios": "1.23.0",
     "chalk": "4.1.2",
     "lzma": "2.3.2",
-    "mqtt": "5.15.1",
+    "mqtt": "5.18.1",
     "uniqid": "5.4.0"
   },
   "engines": {
@@ -43,11 +43,10 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^25.9.1",
-    "eslint": "^10.4.1",
-    "globals": "^15.15.0",
+    "@types/node": "^25.9.13",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
     "node-machine-id": "^1.1.12",
-    "typescript": "^6.0.2",
-    "typescript-eslint": "^8.6.0"
+    "typescript": "~6.0.3"
   }
 }

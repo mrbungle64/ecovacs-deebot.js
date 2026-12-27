@@ -25,15 +25,16 @@ class AuthError extends Error {
 }
 
 /**
- * Thrown when the Ecovacs login endpoint reports response code `1013`, meaning
- * the client device ID must be verified (via an e-mailed code) before login can
- * proceed. Recover by calling `requestDeviceVerificationCode()` followed by
+ * Thrown when the Ecovacs login rates the client device as high risk (login
+ * result `HIGH_RISK`), meaning the client device ID must be verified (via an
+ * e-mailed code) before login can proceed. Recover by calling `requestDeviceVerificationCode()` followed by
  * `verifyDevice(code)`.
  */
 class DeviceVerificationRequired extends AuthError {
   /**
    * @param {string} [message] - a human-readable description
-   * @param {string} [code='1013'] - the Ecovacs API response code
+   * @param {string} [code='1013'] - the error code; defaults to the response code of
+   *   the former login flow, so callers checking `code` keep working
    */
   constructor(message, code = '1013') {
     super(message || 'Device verification required', code);
@@ -56,8 +57,30 @@ class InvalidVerificationCode extends AuthError {
   }
 }
 
+/**
+ * Thrown when a stored account session cannot be used (any more): the cloud
+ * rejected its access token, or the session belongs to a different client
+ * device id / region. Recover with a password login (`connect()`), which may in
+ * turn require device verification.
+ */
+class AccountSessionRejected extends AuthError {
+  /**
+   * @param {string} [message] - a human-readable description
+   * @param {string} [code] - the Ecovacs API response code, if the cloud rejected the session
+   * @param {{cause?: unknown}} [options] - the underlying error
+   */
+  constructor(message, code, options) {
+    super(message || 'Account session rejected', code);
+    this.name = 'AccountSessionRejected';
+    if (options && options.cause) {
+      this.cause = options.cause;
+    }
+  }
+}
+
 module.exports = {
   AuthError,
   DeviceVerificationRequired,
-  InvalidVerificationCode
+  InvalidVerificationCode,
+  AccountSessionRejected
 };
