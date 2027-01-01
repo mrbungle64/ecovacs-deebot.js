@@ -152,6 +152,11 @@ class EcovacsDevice {
         this.ecovacs = new this.protocolModule(this, user, hostname, resource, secret, continent, country, vacuum, serverAddress, undefined, options);
 
         this.dispatcher = new CommandDispatcher(this);
+
+        console.log(
+            `[EcovacsDevice] Creating MapManager for ${this.did}`
+        );
+                
         this.mapManager = new MapManager(this);
         this.stateManager = new BotState(this);
         this.historyManager = new HistoryManager(this);

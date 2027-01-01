@@ -40,13 +40,25 @@ const ROOM_COLORS = [
 
 const WALL_COLOR = [230, 230, 230];
 // Diagnostic colours; flag meanings are not yet confirmed.
+const UNKNOWN_TRACE_FLAGS = new Set();
+// Diagnostic colours based on observed traces.
+// Cleaning-phase associations are observed; exact flag meanings are unconfirmed.
 const TRACE_FLAG_COLORS = new Map([
-    [0x08, [210, 30, 40]],   // 8: red
-    [0x10, [20, 70, 210]],   // 16: blue
-    [0x18, [150, 30, 180]],  // 24: purple
-    [0x40, [0, 110, 50]],    // 64: green
-    [0x48, [230, 110, 0]],   // 72: orange
-    [0xC8, [30, 30, 30]]    // 200: almost black
+    [0x08, [210, 30, 40]],   //   8: red — vacuum interior passes
+    [0x09, [130, 0, 30]],    //   9: burgundy — mopping interior passes
+    [0x10, [20, 70, 210]],   //  16: blue — vacuum short sections/transitions
+    [0x11, [0, 150, 210]],   //  17: cyan — mopping short sections/transitions
+    [0x18, [150, 30, 180]],  //  24: purple — observed during both vacuuming and mopping
+    [0x19, [230, 60, 140]],  //  25: pink — observed during mopping
+    [0x40, [0, 110, 50]],    //  64: green — vacuum boundary/obstacle following
+    [0x41, [110, 150, 0]],   //  65: olive — observed during mopping; likely boundary following
+    [0x43, [190, 140, 0]],   //  67: mustard — observed in latest mopping section; meaning unknown
+    [0x48, [230, 110, 0]],   //  72: orange — includes initial travel from dock
+    [0x90, [130, 80, 30]],   // 144: brown — observed in earlier run; meaning unknown
+    [0x98, [0, 120, 130]],   // 152: teal — observed in earlier run; meaning unknown
+    [0x99, [90, 60, 160]],   // 153: violet — observed in earlier run; meaning unknown
+    [0xC0, [100, 100, 100]], // 192: grey — observed in earlier run; meaning unknown
+    [0xC8, [30, 30, 30]]    // 200: almost black — first point of recorded vacuum run
 ]);
 const BG_COLOR = [11, 11, 11];
 const ROBOT_COLOR = [33, 150, 243];
@@ -57,15 +69,20 @@ const CHARGER_COLOR = [76, 175, 80];
 //         ?? [flag, 255 - flag, 180];
 // }
 function getTraceFlagColor(flag) {
-    let color = TRACE_FLAG_COLORS.get(flag);
+    const color = TRACE_FLAG_COLORS.get(flag);
     if (color) {
         return color;
     }
-    else{
-        console.log(`Unknown trace flag: ${flag}`);
-        return [255, 0, 255];
+
+    if (!UNKNOWN_TRACE_FLAGS.has(flag)) {
+        UNKNOWN_TRACE_FLAGS.add(flag);
+        console.log(
+            'Unknown trace flags:',
+            [...UNKNOWN_TRACE_FLAGS]
+        );
     }
-    // return TRACE_FLAG_COLORS.get(flag) ?? [255, 0, 255];
+
+    return [255, 0, 255];
 }
 
 /**

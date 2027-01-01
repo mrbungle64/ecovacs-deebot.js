@@ -469,12 +469,12 @@ class MapManager {
             }
 
 
-            console.log(JSON.stringify({
-                event: 'LiveMapImageV2 emitted',
-                mapId: trace.mapId,
-                receivedCount: trace.points.size,
-                latestIndex: latestPoint.index
-            }));
+            // console.log(JSON.stringify({
+            //     event: 'LiveMapImageV2 emitted',
+            //     mapId: trace.mapId,
+            //     receivedCount: trace.points.size,
+            //     latestIndex: latestPoint.index
+            // }));
 
 
             this.bot.ecovacs.emit('LiveMapImageV2', {
@@ -829,20 +829,20 @@ class MapManager {
             // if (now - (this._lastTraceDiagnosticAt ?? 0) >= 5000) {
             //     this._lastTraceDiagnosticAt = now;
 
-                console.log(JSON.stringify({
-                    event: 'MapTrace received',
-                    mapId: payload.mid,
-                    cleanId: payload.cleanId,
-                    traceId: payload.tid,
-                    traceStart: payload.traceStart,
-                    pointCount: payload.pointCount,
-                    totalCount: payload.totalCount,
-                    retired: this._retiredTraceKeys?.has(JSON.stringify([
-                        String(payload.mid),
-                        String(payload.cleanId),
-                        String(payload.tid)
-                    ])) ?? false
-                }));
+                // console.log(JSON.stringify({
+                //     event: 'MapTrace received',
+                //     mapId: payload.mid,
+                //     cleanId: payload.cleanId,
+                //     traceId: payload.tid,
+                //     traceStart: payload.traceStart,
+                //     pointCount: payload.pointCount,
+                //     totalCount: payload.totalCount,
+                //     retired: this._retiredTraceKeys?.has(JSON.stringify([
+                //         String(payload.mid),
+                //         String(payload.cleanId),
+                //         String(payload.tid)
+                //     ])) ?? false
+                // }));
             // }
 
 
@@ -889,6 +889,16 @@ class MapManager {
             }
 
             if (this._mapTrace?.key !== traceKey) {
+
+                console.log(JSON.stringify({
+                    event: 'MapTrace buffer initialized',
+                    previousKey: this._mapTrace?.key ?? null,
+                    incomingKey: traceKey,
+                    previousPointCount: this._mapTrace?.points.size ?? 0,
+                    traceStart,
+                    totalCount
+                }));
+
                 if (this._mapTrace) {
                     this._retiredTraceKeys.add(this._mapTrace.key);
                 }

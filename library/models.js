@@ -1119,6 +1119,12 @@ exports.KnownDeebotModels = {
         "smartType": "MQ_AP",
         "capabilities": ["vacuumBase", "navigationBase", "suctionMaxPlus", "OMNI", "rollerMop"],
         "type": "X2"
+    },
+    "wtucka": {
+        "name": "DEEBOT T90 MAX PRO OMNI",
+        "smartType": "MQ_AP",
+        "capabilities": ["vacuumBase", "navigationBase", "suctionMaxPlus", "OMNI", "rollerMop"],
+        "type": "X2",
     }
 };
 

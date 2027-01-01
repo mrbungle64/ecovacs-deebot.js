@@ -6930,5 +6930,15 @@
         "smartType": "MQ_AP",
         "icon": "https://api-app.dc-eu.ww.ecouser.net/api/pim/file/get/6a6708c8b4f29489ebe72bec"
     }
+  },
+  {
+      "classid": "wtucka",
+      "product": {
+          "name": "DEEBOT T90 MAX PRO OMNI",
+          "model": "PASCAL_INT_HIGH_B",
+          "UILogicId": "pascal_ww_h_pascalh5",
+          "smartType": "MQ_AP",
+          "icon": "https://api-app.dc-eu.ww.ecouser.net/api/pim/file/get/6a54641dd0913df1527cbeb3"
+      }
   }
 ]
